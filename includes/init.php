@@ -49,6 +49,7 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/csrf.php';
 require_once __DIR__ . '/chat.php';
+require_once __DIR__ . '/chat_groups.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/security_integration.php';
 require_once __DIR__ . '/SecurityDashboard.php';

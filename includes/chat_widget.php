@@ -36,6 +36,25 @@ try {
 } catch (Throwable $chatE) {
     $chatContactsJs = []; // échec silencieux : le rafraîchissement AJAX prendra le relais
 }
+
+// Groupes de discussion dont je suis membre (rendus côté serveur aussi :
+// affichage immédiat même si l'appel AJAX est bloqué par l'hébergeur).
+$chatGroupsJs = [];
+try {
+    if ($chatDb instanceof PDO) {
+        foreach (chat_group_list($chatDb, (int) $chatMe['id']) as $chatG) {
+            $chatGid = (int) $chatG['id'];
+            $chatGroupsJs[$chatGid] = [
+                'id'      => $chatGid,
+                'nom'     => (string) $chatG['nom'],
+                'unread'  => (int) $chatG['unread'],
+                'members' => (int) $chatG['members'],
+            ];
+        }
+    }
+} catch (Throwable $chatE2) {
+    $chatGroupsJs = [];
+}
 ?>
 <style>
   #chatWidget {
@@ -155,6 +174,36 @@ try {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+
+  /* ---- Onglets Discussions / Groupes ---- */
+  .chat-tabs {
+    display: flex;
+    border-bottom: 1px solid #eee;
+    background: #fff;
+    flex: none;
+  }
+
+  .chat-tab {
+    flex: 1;
+    border: none;
+    background: none;
+    padding: 9px 0;
+    font-size: .84rem;
+    font-weight: 600;
+    color: #777;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+  }
+
+  .chat-tab.active {
+    color: #1a73e8;
+    border-bottom-color: #1a73e8;
+  }
+
+  .chat-group-members {
+    font-size: .7rem;
+    color: #999;
   }
 
   .chat-contact {
@@ -490,7 +539,14 @@ try {
       <button type="button" id="chatClose" aria-label="Fermer">&times;</button>
     </div>
 
+    <?php /* Onglets : discussions individuelles / groupes (style WhatsApp). */ ?>
+    <div class="chat-tabs">
+      <button type="button" id="chatTabContacts" class="chat-tab active">Discussions</button>
+      <button type="button" id="chatTabGroups" class="chat-tab">Groupes</button>
+    </div>
+
     <div class="chat-list" id="chatList"></div>
+    <div class="chat-list" id="chatGroupList" style="display:none;"></div>
 
     <div class="chat-conv" id="chatConv">
       <div class="chat-conv-head">
@@ -553,8 +609,12 @@ try {
       sendBtn = document.getElementById('chatSendBtn'),
       // Contacts pré-remplis côté serveur : visibles même sans AJAX.
       contacts = <?= json_encode((object) $chatContactsJs) ?>,
+      groups = <?= json_encode((object) $chatGroupsJs) ?>,
       peer = 0, lastId = 0, statusTimer = null, msgTimer = null, retryTimer = null,
-      readUntil = 0, lastMineId = 0, lastDiag = null, apiFail = false;
+      readUntil = 0, lastMineId = 0, lastDiag = null, apiFail = false,
+      listMode = 'contacts', // onglet actif de la liste : contacts ou groupes
+      sending = false, // anti-doublon : un seul envoi à la fois
+      groupId = 0; // conversation de groupe ouverte (0 = aucune)
 
     /* ============ SYNCHRO RAPIDE (style Messenger) ============
       Rythme adaptatif : 2 s en conversation ouverte, 5 s sur le reste
@@ -571,7 +631,7 @@ try {
     /** Intervalle courant selon l'état (conversation / visibilité). */
     function currentDelay() {
       if (document.hidden) return SLOW_HIDDEN_MS;
-      return peer > 0 ? FAST_CONV_MS : FAST_IDLE_MS;
+      return (peer > 0 || groupId > 0) ? FAST_CONV_MS : FAST_IDLE_MS;
     }
 
     /** (Re)programme le chronomètre de statut avec le bon rythme. */
@@ -704,7 +764,7 @@ try {
       retryTimer = setTimeout(function () { retryTimer = null; refreshStatus(); }, 15000);
     }
 
-    function convOpen() { return peer > 0 && convEl.classList.contains('open'); }
+    function convOpen() { return (peer > 0 || groupId > 0) && convEl.classList.contains('open'); }
 
     /**
      * GET tolérant au bouclier de l'hébergeur : fetch d'abord ; si la réponse
@@ -758,6 +818,16 @@ try {
         notifyNewMessages(d.contacts);
         if (!convOpen()) renderList();
         else updateUnreadInList();
+        // Groupes : liste mise à jour dans le même cycle (badge global intégré).
+        hybridGet(apiGet('chat_api=groups'), function (dg) {
+          if (!dg.ok) return;
+          groups = {};
+          var gUnread = 0;
+          dg.groups.forEach(function (g) { groups[g.id] = g; gUnread += g.unread; });
+          unread += gUnread;
+          if (unread > 0) { badge.style.display = 'flex'; badge.textContent = unread > 99 ? '99+' : unread; }
+          if (!groupId) renderGroupList();
+        });
         // Burst actif : enchaîne les rafraîchissements rapprochés
         // (juste après un envoi) tant que le compteur n'est pas épuisé.
         if (burstLeft > 0) {
@@ -848,6 +918,100 @@ try {
       });
     }
 
+    /* ============ GROUPES DE DISCUSSION ============
+       Chaque groupe est visible par tous ses membres sélectionnés par
+       l'administrateur : la même conversation s'affiche pour chacun. */
+    var tabContacts = document.getElementById('chatTabContacts'),
+      tabGroups = document.getElementById('chatTabGroups'),
+      listElContacts = document.getElementById('chatList'),
+      listElGroups = document.getElementById('chatGroupList');
+
+    function setTab(m) {
+      listMode = m;
+      tabContacts.classList.toggle('active', m === 'contacts');
+      tabGroups.classList.toggle('active', m === 'groups');
+      listElContacts.style.display = m === 'contacts' ? '' : 'none';
+      listElGroups.style.display = m === 'groups' ? '' : 'none';
+      renderList();
+      renderGroupList();
+    }
+    tabContacts.addEventListener('click', function () { setTab('contacts'); });
+    tabGroups.addEventListener('click', function () { setTab('groups'); });
+
+    /** Rend la liste des groupes (badge non lus + taille). */
+    function renderGroupList() {
+      var html = '', arr = Object.values(groups);
+      arr.sort(function (a, b) { return (b.unread - a.unread) || a.nom.localeCompare(b.nom); });
+      if (!arr.length) {
+        html = '<div class="chat-empty">Aucun groupe. L\'administrateur peut créer un groupe et y ajouter des vendeurs / superviseurs.</div>';
+      }
+      arr.forEach(function (g) {
+        html += '<div class="chat-contact' + (g.id === groupId ? ' active' : '') + (g.unread ? ' has-unread' : '') + '" data-gid="' + g.id + '">' +
+          '<div class="chat-avatar">&#128101;</div>' +
+          '<div class="cc-info"><div class="cc-name">' + esc(g.nom) + '</div>' +
+          '<div class="chat-group-members">Groupe &middot; ' + g.members + ' membre' + (g.members > 1 ? 's' : '') + '</div></div>' +
+          '<span class="cc-badge"' + (g.unread ? ' style="display:flex"' : '') + '>' + g.unread + '</span></div>';
+      });
+      listElGroups.innerHTML = html;
+      listElGroups.querySelectorAll('.chat-contact').forEach(function (el) {
+        el.addEventListener('click', function () { openGroup(parseInt(el.dataset.gid, 10)); });
+      });
+    }
+
+    function openGroup(id) {
+      groupId = id; lastId = 0; msgsEl.innerHTML = '';
+      var g = groups[id];
+      peerNameEl.textContent = g ? g.nom : 'Groupe';
+      listElContacts.style.display = 'none';
+      listElGroups.style.display = 'none';
+      convEl.classList.add('open');
+      hybridGet(apiGet('chat_api=group_messages&group=' + id + '&after=0'), function (d) {
+        if (!d.ok) return;
+        d.messages.forEach(appendGroupMsg);
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+      });
+      clearInterval(msgTimer);
+      msgTimer = setInterval(pollGroupMessages, 2000);
+      rescheduleStatus();
+      input.focus();
+    }
+
+    function appendGroupMsg(m) {
+      // Idempotent (voir appendMsg) : le message optimiste est remplacé par
+      // la version du serveur au lieu de s'afficher une seconde fois.
+      removeMsgById(m.id);
+      if (m.mine) {
+        var unconfirmed = msgsEl.querySelector('.chat-msg.mine[data-id=""]');
+        if (unconfirmed) unconfirmed.remove();
+      }
+      var html = '<div class="chat-msg' + (m.mine ? ' mine' : ' theirs') + '" data-id="' + m.id + '">' +
+        (m.mine ? '' : '<span class="who">' + esc(m.author || 'Membre') + '</span>') +
+        esc(m.text) + '<span class="t">' + esc(m.time) + '</span></div>';
+      appendRow(html);
+      lastId = Math.max(lastId, m.id);
+    }
+
+    function pollGroupMessages() {
+      if (!groupId) return;
+      hybridGet(apiGet('chat_api=group_messages&group=' + groupId + '&after=' + lastId), function (d) {
+        if (!d.ok) return;
+        if (d.messages.length) {
+          var hadNew = d.messages.some(function (m) { return !m.mine; });
+          d.messages.forEach(appendGroupMsg);
+          if (hadNew && !muted()) playSound();
+        }
+      });
+    }
+
+    function closeConv() {
+      peer = 0; groupId = 0; clearInterval(msgTimer);
+      convEl.classList.remove('open');
+      listElContacts.style.display = listMode === 'contacts' ? '' : 'none';
+      listElGroups.style.display = listMode === 'groups' ? '' : 'none';
+      renderList();
+      rescheduleStatus();
+    }
+
     function updateUnreadInList() {
       listEl.querySelectorAll('.chat-contact').forEach(function (el) {
         var c = contacts[parseInt(el.dataset.id, 10)];
@@ -915,6 +1079,19 @@ try {
       });
     }
 
+    /**
+     * Insère une bulle UNE SEULE FOIS : retire d'abord tout élément portant
+     * le même data-id. Sans ce garde-fou, la bulle optimiste (affichée
+     * immédiatement) et la copie renvoyée par le serveur au sondage suivant
+     * cohabitent et le message apparaît EN DOUBLE.
+     */
+    function removeMsgById(id) {
+      if (!id) return;
+      msgsEl.querySelectorAll('.chat-msg[data-id="' + id + '"]').forEach(function (el) {
+        el.remove();
+      });
+    }
+
     function appendRow(html) {
       var wrap = document.createElement('div');
       wrap.innerHTML = html;
@@ -929,11 +1106,14 @@ try {
     }
 
     function appendMsg(m) {
-      // Remplace une éventuelle bulle optimiste déjà confirmée (même id)
-      // par le rendu serveur réel (horodatage + état « vu »), sans doublon.
-      if (m.mine && m.id) {
-        var optimistic = msgsEl.querySelector('.chat-msg.mine[data-id="' + m.id + '"]');
-        if (optimistic) optimistic.remove();
+      // Idempotent : une seule bulle par message, qu'elle vienne de l'envoi
+      // optimiste ou du sondage (jamais de doublon).
+      removeMsgById(m.id);
+      // Bulle optimiste NON confirmée (repli sans id) : on la retire pour
+      // laisser la place à la version du serveur (une seule bulle au final).
+      if (m.mine) {
+        var unconfirmed = msgsEl.querySelector('.chat-msg.mine[data-id=""]');
+        if (unconfirmed) unconfirmed.remove();
       }
       var seen = m.mine && readUntil > 0 && m.id <= readUntil;
       var who = m.mine ? '' : '<span class="who">' + esc(peerLabel()) + '</span>';
@@ -943,11 +1123,6 @@ try {
         '<span class="t">' + esc(m.time) + '</span></div>';
       appendRow(html);
       lastId = Math.max(lastId, m.id);
-      // Le rendu suit la date du serveur : pas de doublon avec le message optimiste.
-      if (m.mine && m.time) {
-        var pending = msgsEl.querySelector('.chat-msg.mine.pending');
-        if (pending) pending.remove();
-      }
       if (m.mine) lastMineId = Math.max(lastMineId, m.id);
     }
 
@@ -959,11 +1134,11 @@ try {
       appendRow('<div class="chat-msg mine pending" data-id="' + (serverId || '') + '">' + esc(text) +
         '<span class="ticks" title="Envoi...">' + TICK_ONE + '</span>' +
         '<span class="t">envoi...</span></div>');
-      var el = msgsEl.querySelector('.chat-msg.mine.pending');
+      var el = msgsEl.querySelector('.chat-msg.mine.pending[data-id="' + (serverId || '') + '"]');
       if (serverId && el) {
         // Le serveur a confirmé l'enregistrement (send = ok + id) : la bulle
-        // ne peut plus être « non envoyée ». Le sondage apportera ensuite
-        // l'horodatage réel et remplacera cette bulle (même data-id).
+        // garde son data-id pour que le sondage suivant REMPLACE cette bulle
+        // au lieu d'en ajouter une seconde (message en double).
         el.classList.remove('pending');
         var tick = el.querySelector('.ticks');
         if (tick) tick.title = 'Envoyé';
@@ -990,24 +1165,19 @@ try {
       });
     }
 
-    function closeConv() {
-      peer = 0; clearInterval(msgTimer);
-      convEl.classList.remove('open');
-      listEl.style.display = '';
-      renderList();
-      rescheduleStatus(); // retour au rythme "liste" (5 s)
-    }
+    /* closeConv est défini dans la partie « groupes » ci-dessus : il gère à la
+       fois la conversation individuelle (peer) et le groupe (groupId). */
 
     document.getElementById('chatBack').addEventListener('click', closeConv);
     document.getElementById('chatClose').addEventListener('click', function () {
       panel.classList.remove('open');
-      clearInterval(msgTimer); peer = 0;
+      clearInterval(msgTimer); peer = 0; groupId = 0;
     });
 
     btn.addEventListener('click', function () {
       var open = panel.classList.toggle('open');
-      if (open) { refreshStatus(); if (!convOpen()) { renderList(); } else { closeConv(); } }
-      else { clearInterval(msgTimer); peer = 0; }
+      if (open) { refreshStatus(); if (!convOpen()) { renderList(); renderGroupList(); } else { closeConv(); } }
+      else { clearInterval(msgTimer); peer = 0; groupId = 0; }
     });
 
     /**
@@ -1054,6 +1224,12 @@ try {
 
     /**
      * Envoi d'un message : AJAX d'abord (rapide), formulaire natif en repli.
+     *
+     * IMPORTANT (anti-doublon) : le repli par formulaire natif n'est utilisé
+     * QUE si la requête réseau a échoué (serveur injoignable). Si le serveur a
+     * répondu mais que le JSON est illisible, le message a très probablement
+     * été ENREGISTRÉ : on ne le renvoie pas (sinon il partirait deux fois), on
+     * laisse simplement le sondage récupérer la bulle.
      */
     function hybridSend(p, text, onOk, onErr) {
       var body = new URLSearchParams({ chat_api: 'send', action: 'send', peer_id: p, message: text, csrf_token: CSRF });
@@ -1061,23 +1237,74 @@ try {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString()
       })
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          return r.text().then(function (txt) {
+            try { return JSON.parse(txt); } catch (e) { return null; }
+          });
+        })
         .then(function (d) {
+          if (d === null) { onOk(0); return; }        // enregistré, réponse illisible
           if (d.ok) { onOk(d.id || 0); } else { onErr(d.error || 'Erreur d’envoi.'); }
         })
         .catch(function () {
+          // Vraie panne réseau : le message n'a pas pu partir, repli natif.
           postViaForm('send', { peer_id: p, message: text }, onOk);
+        });
+    }
+
+    /** Envoi dans un groupe : AJAX d'abord, formulaire natif en repli (mêmes règles). */
+    function hybridGroupSend(gid, text, onOk, onErr) {
+      var body = new URLSearchParams({ chat_api: 'group_send', action: 'group_send', group_id: gid, message: text, csrf_token: CSRF });
+      fetch(apiGet('chat_api=group_send'), {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString()
+      })
+        .then(function (r) {
+          return r.text().then(function (txt) {
+            try { return JSON.parse(txt); } catch (e) { return null; }
+          });
+        })
+        .then(function (d) {
+          if (d === null) { onOk(0); return; }        // enregistré, réponse illisible
+          if (d.ok) { onOk(d.id || 0); } else { onErr(d.error || 'Erreur d’envoi.'); }
+        })
+        .catch(function () {
+          postViaForm('group_send', { group_id: gid, message: text }, onOk);
         });
     }
 
     document.getElementById('chatForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var text = input.value.trim();
-      if (!text || !peer) return;
+      if (!text || (!peer && !groupId)) return;
+      // Anti-doublon : ignore une seconde soumission tant que la première
+      // n'est pas terminée (double clic / double Entrée).
+      if (sending) return;
+      sending = true;
+      input.value = ''; // vide tout de suite : un 2e appui n'a plus de texte
       sendBtn.disabled = true;
+      if (groupId) {
+        // Envoi dans un GROUPE : même bulle optimiste, pas de coche "vu"
+        // (le groupe se lit via le badge de non-lus par membre).
+        var gid = groupId;
+        hybridGroupSend(gid, text, function (serverId) {
+          sending = false;
+          sendBtn.disabled = false;
+          appendOptimistic(text, serverId);
+          pollGroupMessages();
+          burstLeft = 3;
+          refreshStatus();
+        }, function (err) {
+          sending = false;
+          sendBtn.disabled = false;
+          if (!input.value) input.value = text; // rend le texte pour réessayer
+          alert(err);
+        });
+        return;
+      }
       hybridSend(peer, text, function (serverId) {
+        sending = false;
         sendBtn.disabled = false;
-        input.value = '';
         // Affichage instantané (1 coche). Si le serveur a répondu ok + id,
         // la bulle est confirmée immédiatement (jamais « non envoyé ») ;
         // le sondage la remplace ensuite par le rendu serveur (horodatage).
@@ -1091,7 +1318,9 @@ try {
         broadcastSync({ t: 'sent', peer: peer });
         if (contacts[peer]) { contacts[peer].unread = 0; notifState[peer] = 0; updateUnreadInList(); updateTitle(totalUnread()); }
       }, function (err) {
+        sending = false;
         sendBtn.disabled = false;
+        if (!input.value) input.value = text; // rend le texte pour réessayer
         alert(err);
       });
     });
@@ -1100,6 +1329,7 @@ try {
     // rafraîchissement adaptatif : 2 s en conversation, 5 s sinon
     // (onglet actif), 20 s onglet caché. Style messenger.
     renderList();
+    renderGroupList();
     refreshStatus();
     rescheduleStatus();
 

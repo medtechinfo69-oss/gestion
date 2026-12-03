@@ -133,6 +133,76 @@ function chat_api_handle(PDO $db, string $action): void
             echo json_encode(['ok' => true, 'id' => $id]);
             break;
 
+        // ---------- GROUPES DE DISCUSSION (admin = créateur / pivot) ----------
+
+        case 'groups':
+            $groups = [];
+            foreach (chat_group_list($db, $meId) as $g) {
+                $groups[] = [
+                    'id'      => (int) $g['id'],
+                    'nom'     => (string) $g['nom'],
+                    'unread'  => (int) $g['unread'],
+                    'members' => (int) $g['members'],
+                ];
+            }
+            echo json_encode(['ok' => true, 'groups' => $groups]);
+            break;
+
+        case 'group_messages':
+            $gid = (int) ($_GET['group'] ?? 0);
+            $afterId = (int) ($_GET['after'] ?? 0);
+            if ($gid <= 0) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Groupe invalide.']);
+                break;
+            }
+            $g = chat_group_get($db, $gid, $meId);
+            if ($g === null) {
+                log_security_event('CHAT_GROUP_ACCESS_DENIED', "user {$meId} -> group {$gid}");
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Groupe non autorisé.']);
+                break;
+            }
+            chat_group_mark_read($db, $gid, $meId);
+            echo json_encode([
+                'ok'       => true,
+                'group'    => $g,
+                'messages' => chat_group_fetch_messages($db, $gid, $meId, $afterId),
+            ]);
+            break;
+
+        case 'group_send':
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Jeton de sécurité invalide.']);
+                break;
+            }
+            $gid = (int) ($_POST['group_id'] ?? 0);
+            $text = trim((string) ($_POST['message'] ?? ''));
+            if ($gid <= 0 || $text === '') {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Message vide ou groupe invalide.']);
+                break;
+            }
+            if (!chat_group_is_member($db, $gid, $meId)) {
+                log_security_event('CHAT_GROUP_ACCESS_DENIED', "send group {$gid} user {$meId}");
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Groupe non autorisé.']);
+                break;
+            }
+            $id = chat_group_send_message($db, $gid, $meId, $text);
+            if ($id === -1) {
+                http_response_code(429);
+                echo json_encode(['ok' => false, 'error' => 'Trop rapide, patientez un instant.']);
+                break;
+            }
+            if ($id === 0) {
+                echo json_encode(['ok' => false, 'error' => "Impossible d'enregistrer le message. Veuillez réessayer."]);
+                break;
+            }
+            echo json_encode(['ok' => true, 'id' => $id]);
+            break;
+
         default:
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'Action inconnue.']);

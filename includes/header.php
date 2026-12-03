@@ -248,6 +248,17 @@ $user = current_user();
                   groupe « Compte » — un seul libellé, donc aucun doublon.
                   Réservé à l'administrateur : le rôle « rh » est cloisonné sur
                   son module par rh_page_lock(). */ ?>
+          <?php /* Groupes de chat : création + gestion des membres (admin). */ ?>
+          <a href="<?= e(APP_URL) ?>/groupes_chat.php"
+            class="nav-item <?= $activePage === 'groupes_chat' ? 'active' : '' ?>">
+            <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24">
+                <circle cx="9" cy="8" r="3" />
+                <circle cx="17" cy="10" r="2.4" />
+                <path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" />
+                <path d="M15 14.5c2.8 0 5 1.9 5 4.5" />
+              </svg></span> Groupes de chat
+          </a>
+
           <a href="<?= e(APP_URL) ?>/rh_comptes.php"
             class="nav-item <?= $activePage === 'rh_comptes' ? 'active' : '' ?>">
             <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24">

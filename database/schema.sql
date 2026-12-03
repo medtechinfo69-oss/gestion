@@ -1,58 +1,18 @@
--- =====================================================================
--- Gestion des Dossiers - INSTALLATION COMPLETE DE LA BASE DE DONNEES
--- =====================================================================
--- Fichier SQL UNIQUE du projet. Il remplace les anciens fichiers separes
--- (install_hosting.sql, chat_tables.sql, dumps de sauvegarde) en creant
--- TOUTES les tables utilisees par le code + les donnees initiales.
+-- ============================================================================
+-- Gestion des Dossiers - SCHEMA SQL UNIQUE (fusionne)
+-- ============================================================================
+-- Ce fichier regroupe l'ensemble du schema et des migrations du projet :
+--   Anciennement : install.sql, migration_dl_resiliation.sql, optimize_indexes.sql
+--   Fusionne en : database/schema.sql
 --
--- CARACTERISTIQUES
---   * Compatible XAMPP / localhost ET hebergement mutualise (InfinityFree).
---   * Aucune commande CREATE DATABASE / CREATE USER / GRANT / USE :
---     ces commandes sont refusees par l'hebergeur mutualise.
---     => Selectionnez D'ABORD votre base dans phpMyAdmin, PUIS importez.
---   * NON destructif : CREATE TABLE IF NOT EXISTS + INSERT IGNORE.
---     Une table ou une donnee deja presente n'est jamais ecrasee.
---   * Idempotent : le fichier peut etre importe plusieurs fois de suite
---     sans provoquer d'erreur et sans modifier les donnees existantes.
---
--- IMPORT (phpMyAdmin)
---   1. Colonne de gauche : cliquez sur votre base de donnees.
---      Locale     : gestion_dossiers-new
---      Production : b22_42998523_assurialis (ByetHost, compte b22_42998523)
---   2. Onglet "Importer" -> "Choisir un fichier" -> database/install.sql
---   3. "Executer".
---
--- BASE DEJA EN PRODUCTION
---   Ce fichier ne supprime rien : il ajoute seulement les tables
---   manquantes. Pour reparer les cles primaires / AUTO_INCREMENT d'une
---   base existante, lancez : php database/repair_schema.php
---
--- COMPTES CREES (mot de passe a changer a la premiere connexion)
---   admin / Admin@2026                        (administrateur)
---   emma, rabia                               (superviseurs)
---   christine, helene, justine, laurence, nina (vendeurs, connectables)
---
--- SOMMAIRE
---   SECTION 1 : Coeur metier (utilisateurs + dossiers)
---   SECTION 2 : Espace RH
---   SECTION 3 : Parametres, securite et limitations
---   SECTION 4 : Supervision des sessions superviseurs
---   SECTION 5 : Chat interne et notifications administrateur
---   SECTION 6 : Exports securises par e-mail
---   SECTION 7 : Journalisation et tableau de bord de securite
---   SECTION 8 : Donnees initiales (origines, parametres, comptes)
--- =====================================================================
 
-SET NAMES utf8mb4;
-SET FOREIGN_KEY_CHECKS = 0;
-
--- =====================================================================
+-- ============================================================================
 -- SECTION 1 : COEUR METIER
--- =====================================================================
+-- ============================================================================
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- users : comptes de l'application (admin / superviseur / vendeur)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `users` (
     `id`                   INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `username`             VARCHAR(60)  NOT NULL,
@@ -61,6 +21,7 @@ CREATE TABLE IF NOT EXISTS `users` (
     `nom_complet`          VARCHAR(150) NOT NULL,
     `email`                VARCHAR(190) NULL,
     `is_active`            TINYINT(1)   NOT NULL DEFAULT 1,
+    `can_supervise`        TINYINT(1)   NOT NULL DEFAULT 0,
     `must_change_password` TINYINT(1)   NOT NULL DEFAULT 0,
     `last_password_change` DATETIME     NULL DEFAULT NULL,
     `failed_attempts`      TINYINT UNSIGNED NOT NULL DEFAULT 0,
@@ -71,14 +32,12 @@ CREATE TABLE IF NOT EXISTS `users` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_users_username` (`username`),
     UNIQUE KEY `uq_users_email` (`email`),
-    -- Menu « Vendeurs » / listes deroulantes : WHERE role='vendeur'
-    -- ORDER BY nom_complet (evite table temporaire + tri).
     KEY `idx_users_role_nom` (`role`, `nom_complet`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- dossiers : dossiers d'assurance
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `dossiers` (
     `id`                                INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `vendeur_id`                        INT UNSIGNED NOT NULL,
@@ -89,10 +48,6 @@ CREATE TABLE IF NOT EXISTS `dossiers` (
     `nom`                               VARCHAR(150) NOT NULL,
     `prenom`                            VARCHAR(150) NOT NULL,
     `mail`                              VARCHAR(190) NULL,
-    -- Téléphone 1 est obligatoire (contrôle applicatif dans
-    -- validate_dossier_input) ; Téléphone 2 est facultatif. La colonne reste
-    -- NULL : MySQL autorise plusieurs NULL sous une contrainte UNIQUE, ce qui
-    -- permet à plusieurs dossiers de n'avoir qu'un seul téléphone.
     `telfix`                            VARCHAR(30)  NULL,
     `portable`                          VARCHAR(30)  NULL,
     `nombre_personnes`                  TINYINT UNSIGNED NOT NULL DEFAULT 1,
@@ -119,8 +74,6 @@ CREATE TABLE IF NOT EXISTS `dossiers` (
     `date_contrat_non_actif`            DATE NULL,
     `commentaire`                       TEXT NULL,
     `motif_annulation`                  VARCHAR(255) NULL,
-    -- Résiliation de la mutuelle (nouveaux champs facultatifs) :
-    -- un dossier actif ne renseigne rien, les trois colonnes restent NULL.
     `mutuelle_a_resilier`               VARCHAR(255) NULL,
     `date_resiliation`                  DATE NULL,
     `type_resiliation`                  VARCHAR(100) NULL,
@@ -131,15 +84,10 @@ CREATE TABLE IF NOT EXISTS `dossiers` (
     `updated_at`                        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_dossiers_portable` (`portable`),
-    -- Liste « Mes dossiers » : le vendeur connecte filtre toujours sur
-    -- vendeur_id (evite un balayage complet de la table).
     KEY `idx_dossiers_vendeur` (`vendeur_id`),
     KEY `idx_dossiers_etat` (`etat_dossier`),
-    -- Page « Dossiers annulés » : filtre etat_contrat + tri par date de vente.
     KEY `idx_dossiers_etat_vente` (`etat_contrat`, `date_vente`),
     KEY `idx_dossiers_date_vente` (`date_vente`),
-    -- Filtre « Compagnie » : SELECT DISTINCT compagnie ORDER BY compagnie.
-    -- Evite une table temporaire + tri sur toute la table.
     KEY `idx_dossiers_compagnie` (`compagnie`),
     KEY `idx_dossiers_ville` (`ville`),
     KEY `idx_dossiers_nom` (`nom`,`prenom`),
@@ -147,9 +95,35 @@ CREATE TABLE IF NOT EXISTS `dossiers` (
     CONSTRAINT `fk_dossiers_created_by` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_dossiers_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `users`(`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- ---------------------------------------------------------------------
+
+-- CARACTERISTIQUES
+--   * Compatible XAMPP / localhost ET hebergement mutualise (InfinityFree).
+--   * Aucune commande CREATE DATABASE / CREATE USER / GRANT / USE.
+--     => Selectionnez D'ABORD votre base dans phpMyAdmin, PUIS importez.
+--   * NON destructif : CREATE TABLE IF NOT EXISTS + INSERT IGNORE.
+--   * Idempotent : importable plusieurs fois sans erreur.
+--   * ALTER TABLE de migration : idepotents ("Duplicate column name" tolere).
+--
+-- IMPORT (phpMyAdmin)
+--   1. Cliquez sur votre base de donnees (colonne de gauche).
+--   2. Onglet "Importer" -> "Choisir un fichier" -> database/schema.sql
+--   3. "Executer".
+--
+-- BASE DEJA EN PRODUCTION : ne supprime rien, ajoute seulement tables,
+-- colonnes et index manquants.
+--
+-- COMPTES CREES : admin/Admin@2026, emma/rabia (superviseurs),
+-- christine/helene/justine/laurence/nina (vendeurs).
+--
+-- SOMMAIRE : Sections 1-11 (voir fin de fichier).
+-- ============================================================================
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+-- ----------------------------------------------------------------------------
 -- dossier_historique : tracabilite des modifications d'un dossier
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `dossier_historique` (
     `id`              INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `dossier_id`      INT UNSIGNED NOT NULL,
@@ -160,9 +134,6 @@ CREATE TABLE IF NOT EXISTS `dossier_historique` (
     `nouvelle_valeur` TEXT NULL,
     `created_at`      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    -- Index composite : la fiche dossier filtre par dossier_id ET trie par
-    -- created_at. Sans lui, MySQL balaye toute la table + filesort a chaque
-    -- ouverture d'une fiche (requete la plus frequente de l'application).
     KEY `idx_hist_dossier` (`dossier_id`),
     KEY `idx_hist_dossier_date` (`dossier_id`, `created_at`),
     KEY `idx_hist_created` (`created_at`),
@@ -170,9 +141,9 @@ CREATE TABLE IF NOT EXISTS `dossier_historique` (
     CONSTRAINT `fk_hist_user`    FOREIGN KEY (`user_id`)    REFERENCES `users`(`id`)    ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- dossier_attachments : pieces jointes d'un dossier
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `dossier_attachments` (
     `id`           INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `dossier_id`   INT UNSIGNED NOT NULL,
@@ -189,9 +160,9 @@ CREATE TABLE IF NOT EXISTS `dossier_attachments` (
     CONSTRAINT `fk_attach_user`    FOREIGN KEY (`uploaded_by`) REFERENCES `users`(`id`)    ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- dossier_trash : corbeille (copie complete du dossier supprime)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `dossier_trash` (
     `id`                 INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `original_dossier_id` INT UNSIGNED NOT NULL,
@@ -206,9 +177,9 @@ CREATE TABLE IF NOT EXISTS `dossier_trash` (
     CONSTRAINT `fk_trash_deleted_by` FOREIGN KEY (`deleted_by`) REFERENCES `users`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- origines : liste deroulante "origine" des dossiers
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `origines` (
     `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `nom`        VARCHAR(255) NOT NULL,
@@ -216,17 +187,20 @@ CREATE TABLE IF NOT EXISTS `origines` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_origines_nom` (`nom`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- =====================================================================
--- SECTION 2 : ESPACE RH
--- =====================================================================
 
--- ---------------------------------------------------------------------
--- employees : employes (espace RH)
--- ---------------------------------------------------------------------
+-- ============================================================================
+-- SECTION 2 : ESPACE RH
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- employees
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `employees` (
     `id`            INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `employee_code` VARCHAR(100) NOT NULL,
     `full_name`     VARCHAR(150) NOT NULL,
+    `nom`           VARCHAR(150) NOT NULL DEFAULT '',
+    `prenom`        VARCHAR(150) NOT NULL DEFAULT '',
     `pseudo`        VARCHAR(100) NOT NULL DEFAULT '',
     `position`      VARCHAR(150) NOT NULL DEFAULT '',
     `department`    VARCHAR(150) NOT NULL DEFAULT '',
@@ -242,12 +216,9 @@ CREATE TABLE IF NOT EXISTS `employees` (
     KEY `idx_emp_dept` (`department`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- salary_records : fiches de paie mensuelles (espace RH)
--- La cle unique uq_salary (employee_id, month, year) est indispensable :
--- elle permet les requetes "INSERT ... ON DUPLICATE KEY UPDATE" utilisees
--- par rh_salary_action.php et rh_salaries.php.
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `salary_records` (
     `id`                        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `employee_id`               INT UNSIGNED NOT NULL,
@@ -271,15 +242,14 @@ CREATE TABLE IF NOT EXISTS `salary_records` (
     KEY `idx_month_year` (`month`, `year`),
     CONSTRAINT `fk_salary_employee` FOREIGN KEY (`employee_id`) REFERENCES `employees`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- =====================================================================
--- SECTION 3 : PARAMETRES, SECURITE ET LIMITATIONS
--- =====================================================================
 
--- ---------------------------------------------------------------------
--- settings : parametres generaux de l'application (cle / valeur)
--- La cle unique uq_settings_key est indispensable : functions.php utilise
--- "INSERT ... ON DUPLICATE KEY UPDATE".
--- ---------------------------------------------------------------------
+-- ============================================================================
+-- SECTION 3 : PARAMETRES, SECURITE ET LIMITATIONS
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- settings
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `settings` (
     `id`            INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `setting_key`   VARCHAR(100) NOT NULL,
@@ -289,9 +259,9 @@ CREATE TABLE IF NOT EXISTS `settings` (
     UNIQUE KEY `uq_settings_key` (`setting_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- password_history : anti-reutilisation des mots de passe
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- password_history
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `password_history` (
     `id`            INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`       INT UNSIGNED NOT NULL,
@@ -302,11 +272,9 @@ CREATE TABLE IF NOT EXISTS `password_history` (
     CONSTRAINT `fk_pwdhist_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- rate_limits : anti brute force / limitation de debit
--- La cle unique uq_rate_bucket est indispensable : security.php et
--- includes/SecurityDashboard.php utilisent "INSERT ... ON DUPLICATE KEY".
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- rate_limits
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `rate_limits` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `bucket`       VARCHAR(191) NOT NULL,
@@ -317,9 +285,9 @@ CREATE TABLE IF NOT EXISTS `rate_limits` (
     KEY `idx_rate_window` (`window_start`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- login_log : historique des connexions (ip_safe = IP de confiance)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- login_log
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `login_log` (
     `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `username`   VARCHAR(60) NOT NULL,
@@ -332,9 +300,9 @@ CREATE TABLE IF NOT EXISTS `login_log` (
     KEY `idx_login_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- user_permissions : droits fins par utilisateur
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- user_permissions
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `user_permissions` (
     `id`               INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`          INT UNSIGNED NOT NULL,
@@ -348,11 +316,9 @@ CREATE TABLE IF NOT EXISTS `user_permissions` (
     CONSTRAINT `fk_perm_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- security_settings : parametres du module de securite
--- La cle unique uq_secset_key est indispensable : SecurityDashboard.php
--- utilise "INSERT ... ON DUPLICATE KEY UPDATE".
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- security_settings
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `security_settings` (
     `id`            INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `setting_key`   VARCHAR(100) NOT NULL,
@@ -364,16 +330,14 @@ CREATE TABLE IF NOT EXISTS `security_settings` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_secset_key` (`setting_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- =====================================================================
--- SECTION 4 : SUPERVISION DES SESSIONS SUPERVISEURS
--- =====================================================================
 
--- ---------------------------------------------------------------------
--- superviseur_sessions : demande d'acces d'un superviseur (validee par
--- l'administrateur). auth.php / superviseurs.php + actions dediees.
--- Les deux variantes de colonnes (approved_by/denial_reason et
--- decided_by/reason) sont presentes : includes/auth.php les auto-repare.
--- ---------------------------------------------------------------------
+-- ============================================================================
+-- SECTION 4 : SUPERVISION DES SESSIONS SUPERVISEURS
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- superviseur_sessions
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `superviseur_sessions` (
     `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`       INT UNSIGNED NOT NULL,
@@ -393,11 +357,9 @@ CREATE TABLE IF NOT EXISTS `superviseur_sessions` (
     KEY `idx_sup_sessions_user` (`user_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- superviseur_approved_ips : adresses IP de confiance d'un superviseur
--- La cle unique uniq_user_ip est indispensable : auth.php et
--- superviseur_session_action.php utilisent "ON DUPLICATE KEY UPDATE".
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- superviseur_approved_ips
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `superviseur_approved_ips` (
     `id`                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`             INT UNSIGNED NOT NULL,
@@ -413,16 +375,59 @@ CREATE TABLE IF NOT EXISTS `superviseur_approved_ips` (
     UNIQUE KEY `uniq_user_ip` (`user_id`, `ip_address`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- =====================================================================
--- SECTION 5 : CHAT INTERNE ET NOTIFICATIONS ADMINISTRATEUR
--- =====================================================================
+-- ============================================================================
+-- SECTION 5 : CHAT INTERNE ET NOTIFICATIONS
+-- ============================================================================
 
--- ---------------------------------------------------------------------
--- chat_messages : messages prives entre utilisateurs (widget de chat)
--- IMPORTANT : "id" doit imperativement etre PRIMARY KEY + AUTO_INCREMENT,
--- sinon includes/chat.php echoue et l'interface affiche
--- "non envoye - reessayez". Voir aussi chat_messages_schema_ensure().
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- chat_groups : conversations de groupe
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `chat_groups` (
+    `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nom`        VARCHAR(120) NOT NULL,
+    `created_by` INT UNSIGNED NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_nom` (`nom`),
+    KEY `idx_creator` (`created_by`),
+    CONSTRAINT `fk_chat_groups_creator` FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `chat_group_members` (
+    `group_id` INT UNSIGNED NOT NULL,
+    `user_id`  INT UNSIGNED NOT NULL,
+    `added_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`group_id`, `user_id`),
+    KEY `idx_chat_group_members_user` (`user_id`),
+    CONSTRAINT `fk_chat_group_members_group` FOREIGN KEY (`group_id`) REFERENCES `chat_groups`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_chat_group_members_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `chat_group_messages` (
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `group_id`   INT UNSIGNED NOT NULL,
+    `sender_id`  INT UNSIGNED NOT NULL,
+    `message`    TEXT NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_chat_group_messages_group` (`group_id`, `id`),
+    KEY `idx_chat_group_messages_sender` (`sender_id`),
+    CONSTRAINT `fk_chat_group_messages_group` FOREIGN KEY (`group_id`) REFERENCES `chat_groups`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_chat_group_messages_sender` FOREIGN KEY (`sender_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `chat_group_reads` (
+    `group_id`    INT UNSIGNED NOT NULL,
+    `user_id`     INT UNSIGNED NOT NULL,
+    `last_read_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    PRIMARY KEY (`group_id`, `user_id`),
+    CONSTRAINT `fk_chat_group_reads_group` FOREIGN KEY (`group_id`) REFERENCES `chat_groups`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_chat_group_reads_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- chat_messages
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `chat_messages` (
     `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `sender_id`   INT UNSIGNED NOT NULL,
@@ -436,21 +441,18 @@ CREATE TABLE IF NOT EXISTS `chat_messages` (
     KEY `idx_chat_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- chat_presence : derniere activite d'un utilisateur (pastille en ligne)
--- "user_id" est PRIMARY KEY (une seule ligne par utilisateur) : c'est ce
--- qui permet le "INSERT ... ON DUPLICATE KEY UPDATE last_seen_at = NOW()".
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- chat_presence
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `chat_presence` (
     `user_id`      INT UNSIGNED NOT NULL,
     `last_seen_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- admin_notifications : journal des actions a valider par l'admin
--- (badge de notification dans l'en-tete)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- admin_notifications
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `admin_notifications` (
     `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `actor_id`       INT UNSIGNED NULL,
@@ -474,18 +476,17 @@ CREATE TABLE IF NOT EXISTS `admin_notifications` (
     KEY `idx_notif_unread` (`is_read`, `created_at`),
     KEY `idx_notif_actor`  (`actor_id`, `created_at`),
     KEY `idx_notif_entity` (`entity`, `created_at`),
-    KEY `idx_notif_audience` (`target_role`, `target_user_id`, `is_read`, `created_at`)
+    KEY `idx_notif_audience` (`target_role`, `target_user_id`, `is_read`, `created_at`),
+    KEY `idx_notif_created` (`created_at`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- =====================================================================
--- SECTION 6 : EXPORTS SECURISES PAR E-MAIL
--- =====================================================================
 
--- ---------------------------------------------------------------------
--- secure_downloads : fichier (Excel) envoye par e-mail sous forme de
--- lien protege par un code a usage unique.
--- Utilise par actions/dossier_secure_export.php + secure_download.php.
--- IMPORTANT : "id" doit etre PRIMARY KEY + AUTO_INCREMENT.
--- ---------------------------------------------------------------------
+-- ============================================================================
+-- SECTION 6 : EXPORTS SECURISES PAR E-MAIL
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- secure_downloads
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `secure_downloads` (
     `id`              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `token`           VARCHAR(64)  NOT NULL,
@@ -505,15 +506,45 @@ CREATE TABLE IF NOT EXISTS `secure_downloads` (
     KEY `idx_secure_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- =====================================================================
--- SECTION 7 : JOURNALISATION ET TABLEAU DE BORD DE SECURITE
--- (utilises par includes/SecurityDashboard.php, includes/security.php,
---  actions/security_alert.php, security_dashboard.php, security_logs.php)
--- =====================================================================
+-- ----------------------------------------------------------------------------
+-- dossier_relances : relances / suivis sur un dossier
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `dossier_relances` (
+    `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `dossier_id`  INT UNSIGNED NOT NULL,
+    `user_id`     INT UNSIGNED NULL,
+    `type`        VARCHAR(50)   NOT NULL DEFAULT 'Relance',
+    `due_date`    DATE NULL,
+    `message`     TEXT NULL,
+    `status`      VARCHAR(20)   NOT NULL DEFAULT 'open',
+    `created_at`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`  DATETIME NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_relance_dossier` (`dossier_id`),
+    KEY `idx_relance_status` (`status`),
+    CONSTRAINT `fk_relance_dossier` FOREIGN KEY (`dossier_id`) REFERENCES `dossiers`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_relance_user`    FOREIGN KEY (`user_id`)    REFERENCES `users`(`id`)    ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- security_alerts : alertes remontees par le navigateur (actions/security_alert.php)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- tz_migration_log : suivi des migrations de fuseau horaire appliquees
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `tz_migration_log` (
+    `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `migration`   VARCHAR(64)   NOT NULL,
+    `completed`   TINYINT(1)    NOT NULL DEFAULT 0,
+    `applied_at`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_tz_migration` (`migration`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================================
+-- SECTION 7 : JOURNALISATION ET TABLEAU DE BORD DE SECURITE
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- security_alerts
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `security_alerts` (
     `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`     INT UNSIGNED DEFAULT 0,
@@ -530,9 +561,9 @@ CREATE TABLE IF NOT EXISTS `security_alerts` (
     KEY `idx_alert_user` (`user_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- security_audit_log : journal d'audit complet (qui fait quoi, quand)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- security_audit_log
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `security_audit_log` (
     `id`                   BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`              INT UNSIGNED DEFAULT 0,
@@ -557,9 +588,10 @@ CREATE TABLE IF NOT EXISTS `security_audit_log` (
     KEY `idx_audit_action` (`action_type`, `created_at`),
     KEY `idx_audit_res`    (`resource_type`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- ---------------------------------------------------------------------
--- security_events : evenements de securite detectes automatiquement
--- ---------------------------------------------------------------------
+
+-- ----------------------------------------------------------------------------
+-- security_events
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `security_events` (
     `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `event_type`  ENUM('suspicious_activity','bulk_export','multiple_logins','permission_escalation_attempt','data_access_pattern','rate_limit_exceeded','security_alert') NOT NULL,
@@ -577,13 +609,12 @@ CREATE TABLE IF NOT EXISTS `security_events` (
     PRIMARY KEY (`id`),
     KEY `idx_event_type` (`event_type`, `created_at`),
     KEY `idx_event_sev`  (`severity`, `created_at`),
-    -- Ecran « Surveillance » : filtre sur les 24 dernieres heures.
     KEY `idx_sec_events_date` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- security_blocks : blocages (utilisateur / IP / user-agent)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- security_blocks
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `security_blocks` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `block_type`   ENUM('user','ip','user_agent') NOT NULL,
@@ -597,9 +628,9 @@ CREATE TABLE IF NOT EXISTS `security_blocks` (
     KEY `idx_block_type` (`block_type`, `block_value`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- data_access_log : tracabilite des acces aux donnees sensibles
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- data_access_log
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `data_access_log` (
     `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`            INT UNSIGNED DEFAULT 0,
@@ -615,9 +646,9 @@ CREATE TABLE IF NOT EXISTS `data_access_log` (
     KEY `idx_access_table` (`accessed_table`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------------------------------------------------------------------
--- login_attempts : tentatives de connexion detaillees (securite)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- login_attempts
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `login_attempts` (
     `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `username`       VARCHAR(100) NOT NULL DEFAULT '',
@@ -631,14 +662,15 @@ CREATE TABLE IF NOT EXISTS `login_attempts` (
     KEY `idx_attempt_user` (`username`, `created_at`),
     KEY `idx_attempt_ip`   (`ip_address`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
--- =====================================================================
+
+-- ============================================================================
 -- SECTION 8 : DONNEES INITIALES
 -- INSERT IGNORE => une donnee deja presente n'est jamais ecrasee.
--- =====================================================================
+-- ============================================================================
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- Origines des dossiers (liste deroulante)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 INSERT IGNORE INTO `origines` (`nom`) VALUES
 ('Lead'),
 ('Fiche perso'),
@@ -646,19 +678,19 @@ INSERT IGNORE INTO `origines` (`nom`) VALUES
 ('MMC 25'),
 ('FID+2ans');
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- Parametres generaux de l'application
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 INSERT IGNORE INTO `settings` (`setting_key`, `setting_value`) VALUES
 ('company_name',         'Gestion des Dossiers'),
-    ('max_upload_mb',        '30'),
+('max_upload_mb',        '30'),
 ('password_min_length',  '12'),
 ('password_max_age_days','90'),
 ('password_history_count','5');
 
--- ---------------------------------------------------------------------
--- Parametres du module de securite (security_settings.php + SecurityDashboard)
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
+-- Parametres du module de securite
+-- ----------------------------------------------------------------------------
 INSERT IGNORE INTO `security_settings` (`setting_key`, `setting_value`, `setting_type`, `description`) VALUES
 ('session_timeout',           '7200',  'integer', 'Timeout de session (secondes)'),
 ('max_login_attempts',        '5',     'integer', 'Tentatives de connexion max'),
@@ -672,14 +704,9 @@ INSERT IGNORE INTO `security_settings` (`setting_key`, `setting_value`, `setting
 ('alert_on_multiple_logins',  '1',     'boolean', 'Detecter les connexions multiples'),
 ('log_security_events',       '1',     'boolean', 'Journaliser tous les evenements');
 
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 -- Comptes initiaux
---   admin                     / Admin@2026        (administrateur)
---   emma, rabia               / Superviseur@2026  (superviseurs)
---   christine, helene, justine, laurence, nina
---                             / Superviseur@2026  (vendeurs, connectables)
--- Tous les comptes doivent changer de mot de passe a la 1re connexion.
--- ---------------------------------------------------------------------
+-- ----------------------------------------------------------------------------
 INSERT IGNORE INTO `users`
     (`username`, `password_hash`, `role`, `nom_complet`, `email`, `is_active`, `must_change_password`)
 VALUES
@@ -696,14 +723,12 @@ VALUES
     ('laurence',  '$2y$10$xx4/00jinAg5ZEa30M1R5us7.cfp0SxM/O4YQzmRzy2zvQ9pgC8GG', 'vendeur', 'Laurence',  NULL, 1, 1),
     ('nina',      '$2y$10$xx4/00jinAg5ZEa30M1R5us7.cfp0SxM/O4YQzmRzy2zvQ9pgC8GG', 'vendeur', 'Nina',      NULL, 1, 1);
 
--- Force le changement de mot de passe a la premiere connexion :
--- tous les comptes sont marques "expires" (il y a plus de 90 jours).
+-- Force le changement de mot de passe a la premiere connexion.
 UPDATE `users`
    SET `last_password_change` = DATE_SUB(NOW(), INTERVAL 100 DAY)
  WHERE `last_password_change` IS NULL;
 
 -- Historique initial des mots de passe (anti-reutilisation).
--- Idempotent : n'insere que pour les utilisateurs sans historique.
 INSERT IGNORE INTO `password_history` (`user_id`, `password_hash`, `changed_at`)
 SELECT u.`id`, u.`password_hash`, COALESCE(u.`last_password_change`, NOW())
   FROM `users` u
@@ -712,11 +737,24 @@ SELECT u.`id`, u.`password_hash`, COALESCE(u.`last_password_change`, NOW())
 
 SET FOREIGN_KEY_CHECKS = 1;
 
--- =====================================================================
--- FIN DE L'INSTALLATION
--- Verifiez ensuite :
---   1. La connexion MySQL dans config/config.php (ou config.local.php).
---   2. Connexion avec admin / Admin@2026 puis changement de mot de passe.
---   3. Si une table existante est corrompue (cle primaire manquante) :
---      php database/repair_schema.php
--- =====================================================================
+-- ============================================================================
+-- SECTION 9 : MIGRATION (colonne manquante sur bases existantes)
+-- ============================================================================
+-- Idepotent : "Duplicate column name" est tolere comme succes.
+ALTER TABLE `dossiers` ADD COLUMN `dl_resiliation` DATE NULL AFTER `type_resiliation`;
+
+-- ============================================================================
+-- SECTION 10 : INDEX MANQUANTS SUR BASES EXISTANTES
+-- ============================================================================
+-- Idepotent : "Duplicate key name" est tolere comme succes.
+ALTER TABLE `dossier_historique` ADD INDEX `idx_hist_dossier_date` (`dossier_id`, `created_at`);
+ALTER TABLE `dossiers` ADD INDEX `idx_dossiers_vendeur` (`vendeur_id`);
+ALTER TABLE `dossiers` ADD INDEX `idx_dossiers_etat_vente` (`etat_contrat`, `date_vente`);
+ALTER TABLE `dossiers` ADD INDEX `idx_dossiers_compagnie` (`compagnie`);
+ALTER TABLE `users` ADD COLUMN `can_supervise` TINYINT(1) NOT NULL DEFAULT 0 AFTER `is_active`;
+ALTER TABLE `employees` ADD COLUMN `nom` VARCHAR(150) NOT NULL DEFAULT '' AFTER `full_name`;
+ALTER TABLE `employees` ADD COLUMN `prenom` VARCHAR(150) NOT NULL DEFAULT '' AFTER `nom`;
+ALTER TABLE `dossier_attachments` ADD INDEX `idx_attach_dossier` (`dossier_id`);
+ALTER TABLE `users` ADD INDEX `idx_users_role_nom` (`role`, `nom_complet`);
+ALTER TABLE `security_events` ADD INDEX `idx_sec_events_date` (`created_at`);
+ALTER TABLE `admin_notifications` ADD INDEX `idx_notif_created` (`created_at`, `id`);

@@ -4,33 +4,18 @@ Application PHP/MySQL de gestion des dossiers d'assurance.
 
 Stack : PHP natif, PDO MySQL, HTML/CSS/JavaScript natif et Apache.
 
-## 1. Deployer sur ByetHost (assurialis-app.byethost22.com)
+## 1. Deployer sur le nouvel hebergement
 
-### 1.1 Compte, FTP et base de donnees
+### 1.1 Acces de production
 
-Dans le panneau ByetHost (vPanel) :
+Dans le panneau d'administration de l'hebergeur :
 
-1. Ouvrez **MySQL Databases**.
-2. Creez une base de donnees : son nom est prefixe par le compte.
-3. Notez le nom de la base, l'utilisateur, le mot de passe et le hostname MySQL.
-4. N'utilisez pas `localhost` : chez cet hebergeur MySQL n'ecoute que sur son
-   reseau interne (voir 1.4 bis).
+1. Creez ou verifiez la base de donnees MySQL.
+2. Notez le hostname, le nom complet de la base, l'utilisateur et le mot de passe.
+3. Conservez ces informations hors du depot Git.
+4. Utilisez `https://gprh.assurialis.fr` comme domaine public.
 
-Valeurs de ce site :
-
-```text
-Site : https://assurialis-app.byethost22.com/
-FTP : ftpupload.net (racine web : /htdocs/)
-Compte / utilisateur MySQL : b22_42998523
-Base : b22_42998523_assurialis
-Hostname MySQL : sql206.byethost22.com
-Port : 3306
-Mot de passe : uniquement dans .vscode/sftp.json (FTP) et
-               config/config.hosting.php (MySQL) — jamais dans GitHub
-```
-
-Le mot de passe ne doit jamais etre committe dans GitHub, dans ce README ni
-dans une capture d'ecran : les deux fichiers ci-dessus sont ignores par git.
+Ne renseignez aucun identifiant FTP dans ce README ni dans les fichiers suivis par Git.
 
 ### 1.2 Importer la base
 
@@ -42,7 +27,7 @@ base, puis importez le fichier.
 **Methode A — phpMyAdmin (recommandee) :**
 
 1. vPanel -> **MySQL Databases** -> lancez **phpMyAdmin**.
-2. Selectionnez `b22_42998523_assurialis` dans la colonne de gauche.
+2. Selectionnez la base MySQL configuree pour cette application.
 3. Ouvrez l'onglet **Importer**, choisissez `database/install.sql`, validez.
 4. Verifiez la presence des tables `users`, `dossiers`,
    `dossier_historique`, `dossier_attachments` et `login_log`.
@@ -52,14 +37,14 @@ quand phpMyAdmin n'est pas joignable. Televersez ce fichier a la racine du
 site (`/htdocs/db_setup.php`), puis ouvrez :
 
 ```text
-https://assurialis-app.byethost22.com/db_setup.php?token=LE_JETON&check=1
+https://gprh.assurialis.fr/db_setup.php?token=LE_JETON&check=1
 ```
 
 pour un diagnostic sans ecriture (PHP, extensions, droits d'ecriture sur
 `uploads/` et `logs/`, tables presentes, comptes), et :
 
 ```text
-https://assurialis-app.byethost22.com/db_setup.php?token=LE_JETON&confirm=oui
+https://gprh.assurialis.fr/db_setup.php?token=LE_JETON&confirm=oui
 ```
 
 pour appliquer `database/install.sql`. **Supprimez le fichier du serveur
@@ -93,21 +78,19 @@ l'adresse utilisee (IP locale/LAN => `config.local.php`, nom de domaine =>
 `config.hosting.php`). Valeurs de production de ce site :
 
 ```php
-define('DB_HOST', 'sql206.byethost22.com');
-define('DB_NAME', 'b22_42998523_assurialis');
-define('DB_USER', 'b22_42998523');
-define('DB_PASS', 'VOTRE_MOT_DE_PASSE_MYSQL');
+define('DB_HOST', '');
+define('DB_NAME', '');
+define('DB_USER', '');
+define('DB_PASS', '');
 define('DB_CHARSET', 'utf8mb4');
-define('APP_URL', 'https://assurialis-app.byethost22.com');
+define('APP_URL', 'https://gprh.assurialis.fr');
 define('APP_ENV', 'production');
 define('CACHE_VERSION', '20260924'); // a incrementer a chaque deploiement
 ```
 
 Points importants :
 
-- Utilisez le hostname MySQL affiche dans le vPanel, meme s'il semble
-  inhabituel (`sql206.byethost22.com`) : il n'est resolvable que depuis le
-  reseau de l'hebergeur.
+- Utilisez uniquement les valeurs MySQL fournies par votre hebergeur.
 - `APP_URL` doit correspondre exactement au domaine public : tous les
   formulaires, redirections et liens `canonical` sont construits avec lui.
 - N'ajoutez pas de slash final a `APP_URL`.
@@ -150,15 +133,11 @@ Le script cree les dossiers manquants, ignore les fichiers deja a jour
 5. Verifiez que `uploads/dossiers/`, `uploads/tmp/` et `logs/` sont accessibles
    en ecriture par PHP (voir 1.2, methode B, mode `&check=1`).
 
-### 1.4 bis Particularites de l'hebergement ByetHost
+### 1.4 bis Particularites de l'hebergement
 
-- **La base MySQL n'est PAS joignable depuis l'exterieur** : `sql206.byethost22.com`
-  ne resout que depuis le reseau de l'hebergeur (verifie : nom absent du DNS
-  public). Impossible d'importer la base ou de modifier les donnees depuis un
-  poste local : importez `database/install.sql` avec phpMyAdmin ou
-  `scripts/db_setup.php` (voir 1.2), et executez les outils de maintenance
-  (`database/repair_schema.php`, `scripts/provision_vendeurs.php`) via leurs
-  ecrans navigateur equivalents.
+- **La base MySQL n'est généralement pas joignable depuis l'exterieur** : utilisez
+  phpMyAdmin ou `scripts/db_setup.php` depuis le serveur. Consultez les outils
+  fournis par votre hebergeur pour les restrictions réseau.
 - **PHP 8.4 / MariaDB 11.4.** Les extensions `pdo_mysql`, `mbstring`,
   `fileinfo`, `zip`, `openssl`, `curl` et `gd` sont actives, mais plusieurs
   fonctions sont interdites par l'hebergeur : `exec`, `system`, `shell_exec`,
@@ -214,12 +193,12 @@ supprimez-le apres transfert.
 Si le site est installe dans un sous-dossier, adaptez par exemple :
 
 ```php
-define('APP_URL', 'https://assurialis-app.byethost22.com/gestion-dossiers');
+define('APP_URL', 'https://gprh.assurialis.fr/gestion-dossiers');
 ```
 
 ### 1.6 Verifier le site
 
-1. Ouvrez `https://assurialis-app.byethost22.com/` (redirection vers
+1. Ouvrez `https://gprh.assurialis.fr/` (redirection vers
    `login.php`).
 2. Connectez-vous avec le compte administrateur initial (`admin` /
    `Admin@2026`). Comme le mot de passe n'a pas ete change depuis plus de
@@ -235,16 +214,13 @@ En cas d'erreur MySQL, comparez dans cet ordre avec le vPanel ByetHost :
 hostname, nom complet de la base, nom complet de l'utilisateur, mot de passe,
 port et permissions. N'utilisez pas les valeurs XAMPP locales en production.
 
-### 1.7 Migration InfinityFree -> ByetHost (deploiement effectue)
+### 1.7 Preparation du domaine de production
 
-Recapitulatif de la migration vers `https://assurialis-app.byethost22.com`
-(compte `b22_42998523`, base `b22_42998523_assurialis`) :
+Recapitulatif du deploiement vers `https://gprh.assurialis.fr` :
 
-1. `.vscode/sftp.json` : hote `ftpupload.net`, utilisateur `b22_42998523`,
-   racine distante `/htdocs/`.
-2. `config/config.hosting.php` : `DB_HOST=sql206.byethost22.com`,
-   `DB_NAME=b22_42998523_assurialis`, `DB_USER=b22_42998523`, `APP_URL` sur le
-   nouveau domaine, `CACHE_VERSION` incremente.
+1. Les identifiants FTP restent dans une configuration locale vide ou hors du depot.
+2. `config/config.hosting.php` doit recevoir les valeurs MySQL fournies par l'hebergeur
+   et conserver `APP_URL=https://gprh.assurialis.fr`.
 3. `php scripts/deploy_ftp.php upload` : 115 fichiers / 13 dossiers transferes
    (hors `.git`, `.vscode`, journaux et donnees locales d'`uploads/dossiers`).
 4. `database/install.sql` applique sur la base neuve via

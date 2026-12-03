@@ -48,12 +48,35 @@ $ok = null;
 $repairWarnings = 0;
 $cleanLog = '';
 $cleanOk = null;
+$groupCleanLog = '';
+$groupCleanOk = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_require();
     $action = (string) ($_POST['do'] ?? 'repair');
 
-    if ($action === 'chat_cleanup') {
+    if ($action === 'chat_group_cleanup') {
+        // Nettoyage des GROUPES de discussion : supprime les messages
+        // (et réinitialise les accusés de lecture) des groupes. Les groupes
+        // eux-mêmes et leurs membres sont conservés : le chat de groupe
+        // repart à zéro sans que l'admin n'ait à recréer les groupes.
+        $keepDays = max(0, (int) ($_POST['keep_days'] ?? 0));
+        ob_start();
+        try {
+            chat_group_tables_ensure($db);
+            $where = $keepDays > 0 ? ' WHERE created_at < (NOW() - INTERVAL ' . $keepDays . ' DAY)' : '';
+            $n = $db->exec("DELETE FROM chat_group_messages{$where}");
+            echo $n . " message(s) de groupe supprimé(s)\n";
+            // Les accusés de lecture n'ont pas de date : réinitialisés avec les messages.
+            $db->exec('TRUNCATE TABLE chat_group_reads');
+            echo "accusé(s) de lecture de groupe réinitialisés\n";
+            $groupCleanOk = true;
+        } catch (Throwable $ex) {
+            $groupCleanOk = false;
+            echo 'ERREUR : ' . $ex->getMessage() . "\n";
+        }
+        $groupCleanLog = ob_get_clean();
+    } elseif ($action === 'chat_cleanup') {
         // Nettoyage URGENT du chat (conversations + presence).
         $keepDays = max(0, (int) ($_POST['keep_days'] ?? 0));
         ob_start();
@@ -121,6 +144,22 @@ if ($chatStats['messages'] === null && $chatStats['presence'] === null) {
         . ($chatStats['bytes'] !== null
             ? ' (~' . chat_format_octets((int) $chatStats['bytes']) . ')'
             : '');
+
+// État des tables des GROUPES de discussion (affiché dans la même carte).
+$groupStats = null;
+try {
+    chat_group_tables_ensure($db);
+    $groupStats = [
+        'messages' => (int) $db->query('SELECT COUNT(*) FROM chat_group_messages')->fetchColumn(),
+        'groups'   => (int) $db->query('SELECT COUNT(*) FROM chat_groups')->fetchColumn(),
+    ];
+} catch (Throwable $e) {
+    $groupStats = null; // tables absentes : la carte affichera un message neutre
+}
+$groupResume = $groupStats === null
+    ? 'tables des groupes indisponibles'
+    : (int) $groupStats['groups'] . ' groupe(s), '
+        . (int) $groupStats['messages'] . ' message(s) de groupe';
 }
 
 require __DIR__ . '/includes/header.php';
@@ -146,6 +185,15 @@ require __DIR__ . '/includes/header.php';
     <?= $cleanOk
         ? 'Nettoyage du chat terminé. La présence « en ligne » se régénérera automatiquement au prochain ping.'
         : 'Le nettoyage s\'est terminé avec des erreurs : lisez le rapport ci-dessous.' ?>
+  </div>
+<?php endif; ?>
+
+<?php if ($groupCleanLog !== ''): ?>
+  <div class="alert <?= $groupCleanOk ? 'alert-success' : 'alert-error' ?>" data-autohide>
+    <button type="button" class="alert-close" onclick="this.parentElement.remove()" aria-label="Fermer">&times;</button>
+    <?= $groupCleanOk
+        ? 'Nettoyage des groupes de discussion terminé. Les groupes et leurs membres ont été conservés, seuls les messages ont été supprimés.'
+        : 'Le nettoyage des groupes s\'est terminé avec des erreurs : lisez le rapport ci-dessous.' ?>
   </div>
 <?php endif; ?>
 
@@ -201,7 +249,10 @@ require __DIR__ . '/includes/header.php';
   </div>
   <div class="card-body">
     <p class="text-muted">
-      État actuel du chat : <strong><?= e($chatResume) ?></strong>.
+      État actuel du chat : <strong><?= e($chatResume) ?></strong>
+      <?php if ($groupStats !== null): ?>
+        &nbsp;—&nbsp; Groupes : <strong><?= e($groupResume) ?></strong>
+      <?php endif; ?>.
     </p>
     <p><strong>Attention : les conversations supprimées sont définitivement
     perdues.</strong> Seules les tables du chat sont touchées — aucun dossier,
@@ -235,7 +286,33 @@ require __DIR__ . '/includes/header.php';
           Nettoyer le chat maintenant
         </button>
       </div>
-        </form>
+    </form>
+
+    <?php /* Deuxième bouton : nettoyage des messages des GROUPES de
+            discussion. Les groupes et leurs membres sont conservés ; seuls
+            les messages (et les accusés de lecture) sont supprimés. */ ?>
+    <?php if ($groupStats !== null): ?>
+      <?php if ($groupCleanLog !== ''): ?>
+        <h3 class="repair-section-title">Rapport — groupes de discussion</h3>
+        <pre class="repair-log"><?= e($groupCleanLog) ?></pre>
+      <?php endif; ?>
+      <form method="post" style="margin-top:10px;">
+        <?= csrf_field() ?>
+        <input type="hidden" name="do" value="chat_group_cleanup">
+        <div class="repair-actions">
+          <label for="group-keep-days" class="text-muted">Groupes&nbsp;— conserver&nbsp;:</label>
+          <select id="group-keep-days" name="keep_days" class="form-control">
+            <option value="0">Supprimer tous les messages des groupes</option>
+            <option value="30">Nettoyer au-delà de 30 jours</option>
+            <option value="90">Nettoyer au-delà de 90 jours</option>
+          </select>
+          <button type="submit" class="btn btn-danger"
+                  data-confirm="Nettoyer les messages des groupes maintenant ? Ils seront DÉFINITIVEMENT supprimés (les groupes et leurs membres sont conservés).">
+            Nettoyer les groupes de chat
+          </button>
+        </div>
+      </form>
+    <?php endif; ?>
  </div>
 </div>
 

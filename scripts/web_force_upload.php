@@ -24,7 +24,7 @@ $files = [
   'config/config.hosting.php',
 ];
 $cfg = json_decode((string) @file_get_contents($root . '/.vscode/sftp.json'), true) ?: [];
-$host = $cfg['host'] ?? 'ftpupload.net'; $port = (int)($cfg['port'] ?? 21);
+$host = $cfg['host'] ?? ''; $port = (int)($cfg['port'] ?? 21);
 $user = $cfg['username'] ?? ''; $pass = $cfg['password'] ?? '';
 $remoteBase = '/' . trim($cfg['remotePath'] ?? '/htdocs/', '/') . '/';
 header('Content-Type: text/html; charset=utf-8');
@@ -52,5 +52,5 @@ foreach ($files as $rel) {
 }
 @ftp_close($conn);
 echo "\nTerminé : $ok OK / $ko ECHEC.\n";
-echo "Ensuite : videz le cache (Ctrl+F5), puis admin -> Réparation BDD sur https://assurialis-app.byethost22.com\n";
+echo "Ensuite : videz le cache (Ctrl+F5), puis admin -> Réparation BDD sur https://gprh.assurialis.fr\n";
 echo '</pre>';

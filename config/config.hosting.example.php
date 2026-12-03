@@ -11,7 +11,7 @@ define('DB_USER', 'UTILISATEUR_MYSQL');
 define('DB_PASS', 'MOT_DE_PASSE_MYSQL');
 define('DB_CHARSET', 'utf8mb4');
 define('APP_NAME', 'Gestion des Dossiers');
-define('APP_URL', 'https://votre-domaine.example');
+define('APP_URL', 'https://gprh.assurialis.fr');
 define('APP_ENV', 'production');
 define('APP_TIMEZONE', 'Africa/Tunis');
 define('SECURITY_MODE', true);
