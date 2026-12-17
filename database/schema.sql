@@ -11,6 +11,17 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- vendeur_groupes : groupes de vendeurs (filtrage performance admin)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `vendeur_groupes` (
+    `id`         INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nom`        VARCHAR(120) NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_vendeur_groupes_nom` (`nom`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
 -- users : comptes de l'application (admin / superviseur / vendeur)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `users` (
@@ -22,6 +33,7 @@ CREATE TABLE IF NOT EXISTS `users` (
     `email`                VARCHAR(190) NULL,
     `is_active`            TINYINT(1)   NOT NULL DEFAULT 1,
     `can_supervise`        TINYINT(1)   NOT NULL DEFAULT 0,
+    `groupe_id`            INT UNSIGNED NULL DEFAULT NULL,
     `must_change_password` TINYINT(1)   NOT NULL DEFAULT 0,
     `last_password_change` DATETIME     NULL DEFAULT NULL,
     `failed_attempts`      TINYINT UNSIGNED NOT NULL DEFAULT 0,
@@ -32,7 +44,8 @@ CREATE TABLE IF NOT EXISTS `users` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_users_username` (`username`),
     UNIQUE KEY `uq_users_email` (`email`),
-    KEY `idx_users_role_nom` (`role`, `nom_complet`)
+    KEY `idx_users_role_nom` (`role`, `nom_complet`),
+    KEY `idx_users_groupe` (`groupe_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------

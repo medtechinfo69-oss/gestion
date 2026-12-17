@@ -21,6 +21,7 @@
     initVendeurSelection();
     initOrigineSelection();
     initOrigineEditModal();
+    initGroupeEditModal();
     initVendeurEditModal();
     initSuperviseurModal();
     initSuperviseurPasswordUx();
@@ -35,6 +36,7 @@
     initUploadSizeGuards();
     initPerformanceNoScroll();
     initPerformanceCaNoScroll();
+    initDashboardGroupeFilter();
     initAttachmentPreview();
   });
 
@@ -110,10 +112,14 @@
       var maxBytes = parseInt(form.getAttribute('data-upload-max-bytes') || '0', 10);
       if (!input || !maxBytes) return;
       form.addEventListener('submit', function (event) {
-        var file = input.files && input.files[0];
-        if (file && file.size > maxBytes) {
-          event.preventDefault();
-          window.alert('Ce fichier dépasse la taille maximale autorisée (' + Math.floor(maxBytes / 1024 / 1024) + ' Mo).');
+        if (!input.files || !input.files.length) return;
+        for (var i = 0; i < input.files.length; i++) {
+          var file = input.files[i];
+          if (file && file.size > maxBytes) {
+            event.preventDefault();
+            window.alert('Le fichier « ' + file.name + ' » dépasse la taille maximale autorisée (' + Math.floor(maxBytes / 1024 / 1024) + ' Mo).');
+            return;
+          }
         }
       });
     });
@@ -600,6 +606,7 @@
     var usernameInput = document.getElementById('vendeur-modal-username');
     var emailInput = document.getElementById('vendeur-modal-email');
     var activeInput = document.getElementById('vendeur-modal-active');
+    var groupeInput = document.getElementById('vendeur-modal-groupe');
     var superviseInput = document.getElementById('vendeur-modal-supervise');
     var passwordInput = document.getElementById('vendeur-modal-password');
     var title = document.getElementById('vendeur-modal-title');
@@ -623,6 +630,7 @@
       if (usernameInput) usernameInput.value = data.username || '';
       if (emailInput) emailInput.value = data.email || '';
       if (activeInput) activeInput.value = (data.active === 0 || data.active === '0') ? '0' : '1';
+      if (groupeInput) groupeInput.value = (data.groupe && String(data.groupe) !== '0') ? String(data.groupe) : '';
       // Tous les vendeurs sont connectables : le champ reste toujours à 1.
       if (superviseInput) superviseInput.value = '1';
       if (passwordInput) passwordInput.value = '';
@@ -644,7 +652,7 @@
     var newButton = document.getElementById('vendeur-new-btn');
     if (newButton) {
       newButton.addEventListener('click', function () {
-        openModal({ id: '', nom: '', username: '', email: '', active: 1, supervise: 1 });
+        openModal({ id: '', nom: '', username: '', email: '', active: 1, groupe: '', supervise: 1 });
       });
     }
 
@@ -661,6 +669,7 @@
           username: editButton.getAttribute('data-username') || '',
           email: editButton.getAttribute('data-email') || '',
           active: editButton.getAttribute('data-active'),
+          groupe: editButton.getAttribute('data-groupe') || '',
           supervise: 1
         });
         return;
@@ -680,6 +689,100 @@
       if (event.key === 'Escape' && modal.style.display === 'flex') {
         closeModal();
       }
+    });
+  }
+
+  /** Ouvre la popup de modification d'un groupe de vendeurs. */
+  function initGroupeEditModal() {
+    var modal = document.getElementById('groupe-edit-modal');
+    var idInput = document.getElementById('groupe-edit-id');
+    var nameInput = document.getElementById('groupe-edit-name');
+    if (!modal || !idInput || !nameInput) return;
+
+    function openModal(id, nom) {
+      idInput.value = String(id || '');
+      nameInput.value = String(nom || '');
+      modal.style.display = 'flex';
+      modal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+      setTimeout(function () {
+        nameInput.focus();
+        nameInput.select();
+      }, 50);
+    }
+
+    function closeModal() {
+      modal.style.display = 'none';
+      modal.setAttribute('aria-hidden', 'true');
+      document.body.style.overflow = '';
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    }
+
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+
+      var editButton = target.closest('[data-groupe-edit]');
+      if (editButton) {
+        event.preventDefault();
+        openModal(editButton.getAttribute('data-id') || '', editButton.getAttribute('data-nom') || '');
+        return;
+      }
+
+      if (target.closest('[data-groupe-close]')) {
+        closeModal();
+        return;
+      }
+
+      if (target === modal) {
+        closeModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && modal.style.display === 'flex') {
+        closeModal();
+      }
+    });
+  }
+
+  /** Filtre dynamiquement la liste des vendeurs selon le groupe choisi sur le dashboard. */
+  function initDashboardGroupeFilter() {
+    var groupeSelects = document.querySelectorAll('[data-groupe-filter-for]');
+    if (!groupeSelects.length) return;
+
+    groupeSelects.forEach(function (groupeSelect) {
+      var targetId = groupeSelect.getAttribute('data-groupe-filter-for');
+      var vendeurSelect = targetId ? document.getElementById(targetId) : null;
+      if (!vendeurSelect) return;
+
+      function applyFilter() {
+        var gid = groupeSelect.value || '0';
+        var options = vendeurSelect.querySelectorAll('option');
+        var selectedStillVisible = false;
+        options.forEach(function (opt) {
+          if (opt.value === '0' || gid === '0') {
+            opt.hidden = false;
+            opt.disabled = false;
+          } else {
+            var optGid = opt.getAttribute('data-groupe-id') || '0';
+            var match = (optGid === gid);
+            opt.hidden = !match;
+            opt.disabled = !match;
+          }
+          if (opt.selected && !opt.hidden) {
+            selectedStillVisible = true;
+          }
+        });
+        if (!selectedStillVisible) {
+          vendeurSelect.value = '0';
+        }
+      }
+
+      applyFilter();
+      groupeSelect.addEventListener('change', applyFilter);
     });
   }
 
@@ -779,6 +882,100 @@
       if (event.key === 'Escape' && modal.style.display === 'flex') {
         closeModal();
       }
+    });
+  }
+
+  /** Ouvre la popup de modification d'un groupe de vendeurs. */
+  function initGroupeEditModal() {
+    var modal = document.getElementById('groupe-edit-modal');
+    var idInput = document.getElementById('groupe-edit-id');
+    var nameInput = document.getElementById('groupe-edit-name');
+    if (!modal || !idInput || !nameInput) return;
+
+    function openModal(id, nom) {
+      idInput.value = String(id || '');
+      nameInput.value = String(nom || '');
+      modal.style.display = 'flex';
+      modal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+      setTimeout(function () {
+        nameInput.focus();
+        nameInput.select();
+      }, 50);
+    }
+
+    function closeModal() {
+      modal.style.display = 'none';
+      modal.setAttribute('aria-hidden', 'true');
+      document.body.style.overflow = '';
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    }
+
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+
+      var editButton = target.closest('[data-groupe-edit]');
+      if (editButton) {
+        event.preventDefault();
+        openModal(editButton.getAttribute('data-id') || '', editButton.getAttribute('data-nom') || '');
+        return;
+      }
+
+      if (target.closest('[data-groupe-close]')) {
+        closeModal();
+        return;
+      }
+
+      if (target === modal) {
+        closeModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && modal.style.display === 'flex') {
+        closeModal();
+      }
+    });
+  }
+
+  /** Filtre dynamiquement la liste des vendeurs selon le groupe choisi sur le dashboard. */
+  function initDashboardGroupeFilter() {
+    var groupeSelects = document.querySelectorAll('[data-groupe-filter-for]');
+    if (!groupeSelects.length) return;
+
+    groupeSelects.forEach(function (groupeSelect) {
+      var targetId = groupeSelect.getAttribute('data-groupe-filter-for');
+      var vendeurSelect = targetId ? document.getElementById(targetId) : null;
+      if (!vendeurSelect) return;
+
+      function applyFilter() {
+        var gid = groupeSelect.value || '0';
+        var options = vendeurSelect.querySelectorAll('option');
+        var selectedStillVisible = false;
+        options.forEach(function (opt) {
+          if (opt.value === '0' || gid === '0') {
+            opt.hidden = false;
+            opt.disabled = false;
+          } else {
+            var optGid = opt.getAttribute('data-groupe-id') || '0';
+            var match = (optGid === gid);
+            opt.hidden = !match;
+            opt.disabled = !match;
+          }
+          if (opt.selected && !opt.hidden) {
+            selectedStillVisible = true;
+          }
+        });
+        if (!selectedStillVisible) {
+          vendeurSelect.value = '0';
+        }
+      }
+
+      applyFilter();
+      groupeSelect.addEventListener('change', applyFilter);
     });
   }
 

@@ -2,21 +2,26 @@
 require_once __DIR__ . '/includes/init.php';
 require_admin();
 users_schema_ensure($db); // garantit la colonne can_supervise
+vendeur_groupes_schema_ensure($db); // garantit la table vendeur_groupes et users.groupe_id
 superviseur_tables_ensure($db); // file d'attente d'approbation IP (partagée)
 superviseur_schema_repair($db);
+
+$groupes = vendeur_groupes_all($db);
 
 $editId = filter_var($_GET['edit'] ?? '', FILTER_VALIDATE_INT) ?: 0;
 $editVendeur = null;
 if ($editId) {
-  $editStmt = $db->prepare("SELECT id, nom_complet, username, email, is_active, can_supervise FROM users WHERE id = :id AND role = 'vendeur'");
+  $editStmt = $db->prepare("SELECT id, nom_complet, username, email, is_active, can_supervise, groupe_id FROM users WHERE id = :id AND role = 'vendeur'");
   $editStmt->execute(['id' => $editId]);
   $editVendeur = $editStmt->fetch();
 }
 
 $stmt = $db->query("SELECT u.*,
+        g.nom AS groupe_nom,
         COUNT(d.id) AS nb_dossiers,
         COALESCE(SUM(CASE WHEN d.etat_contrat = 'Actif' THEN d.ca_annuel ELSE 0 END),0) AS total_ca
     FROM users u
+    LEFT JOIN vendeur_groupes g ON g.id = u.groupe_id
     LEFT JOIN dossiers d ON d.vendeur_id = u.id
     WHERE u.role = 'vendeur'
     GROUP BY u.id
@@ -175,6 +180,15 @@ require __DIR__ . '/includes/header.php';
           </select>
         </div>
         <div class="form-group">
+          <label for="vendeur-modal-groupe">Groupe</label>
+          <select id="vendeur-modal-groupe" name="groupe_id">
+            <option value="">— Aucun groupe —</option>
+            <?php foreach ($groupes as $g): ?>
+              <option value="<?= (int) $g['id'] ?>"><?= e($g['nom']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="form-group">
           <label>Accès application</label>
           <input type="hidden" id="vendeur-modal-supervise" name="can_supervise" value="1">
           <div class="help-text">Tous les vendeurs sont connectables : ils ont accès au tableau de bord, aux dossiers, à l’ajout manuel, à l’import et aux notifications. Leur connexion est soumise à l’approbation de leur adresse IP par un administrateur.</div>
@@ -222,6 +236,7 @@ require __DIR__ . '/includes/header.php';
           <th>Nom</th>
           <th>Identifiant</th>
           <th>E-mail</th>
+          <th>Groupe</th>
           <th>Statut</th>
           <th>Accès</th>
           <th>IPs approuvées</th>
@@ -238,6 +253,7 @@ require __DIR__ . '/includes/header.php';
           <td><strong><?= e($vd['nom_complet']) ?></strong></td>
           <td><?= e($vd['username'] ?? '') ?: '<span class="muted">—</span>' ?></td>
           <td><?= e($vd['email']) ?: '<span class="muted">—</span>' ?></td>
+          <td><?= !empty($vd['groupe_nom']) ? e($vd['groupe_nom']) : '<span class="muted">—</span>' ?></td>
           <td><?= !empty($vd['is_active']) ? 'Actif' : 'Inactif' ?></td>
           <td><span class="badge badge-complet">Connectable</span></td>
           <td>
@@ -272,6 +288,7 @@ require __DIR__ . '/includes/header.php';
               data-username="<?= e($vd['username'] ?? '') ?>"
               data-email="<?= e($vd['email'] ?? '') ?>"
               data-active="<?= (int) (!empty($vd['is_active'])) ?>"
+              data-groupe="<?= (int) ($vd['groupe_id'] ?? 0) ?>"
               title="Modifier" aria-label="Modifier"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>
             <form action="<?= e(APP_URL) ?>/actions/vendeur_delete.php" method="post" data-confirm="Supprimer le vendeur <?= e($vd['nom_complet']) ?> ?" style="display:inline;">
               <?= csrf_field() ?>

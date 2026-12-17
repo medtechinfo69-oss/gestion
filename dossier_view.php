@@ -46,9 +46,30 @@ $histPerPage = 15;
 
 $histWhere = 'WHERE h.dossier_id = :id';
 $histArgs = ['id' => $id];
-if ($histYear > 0)  { $histWhere .= ' AND YEAR(h.created_at) = :hy';  $histArgs['hy'] = $histYear; }
-if ($histMonth > 0) { $histWhere .= ' AND MONTH(h.created_at) = :hm'; $histArgs['hm'] = $histMonth; }
-if ($histDay > 0)   { $histWhere .= ' AND DAY(h.created_at) = :hd';   $histArgs['hd'] = $histDay; }
+$histRange = null;
+if ($histYear >= 1000 && $histYear <= 9998 && $histMonth === 0 && $histDay === 0) {
+    $start = sprintf('%04d-01-01', $histYear);
+    $end = sprintf('%04d-01-01', $histYear + 1);
+    $histRange = [$start, $end];
+} elseif ($histYear >= 1000 && $histYear <= 9998 && $histMonth >= 1 && $histMonth <= 12 && $histDay === 0) {
+    $start = sprintf('%04d-%02d-01', $histYear, $histMonth);
+    $end = (new DateTimeImmutable($start))->modify('+1 month')->format('Y-m-d');
+    $histRange = [$start, $end];
+} elseif ($histYear >= 1000 && $histYear <= 9998 && $histMonth >= 1 && $histMonth <= 12
+    && checkdate($histMonth, $histDay, $histYear)) {
+    $start = sprintf('%04d-%02d-%02d', $histYear, $histMonth, $histDay);
+    $end = (new DateTimeImmutable($start))->modify('+1 day')->format('Y-m-d');
+    $histRange = [$start, $end];
+}
+if ($histRange !== null) {
+    $histWhere .= ' AND h.created_at >= :h_start AND h.created_at < :h_end';
+    $histArgs['h_start'] = $histRange[0];
+    $histArgs['h_end'] = $histRange[1];
+} else {
+    if ($histYear > 0)  { $histWhere .= ' AND YEAR(h.created_at) = :hy';  $histArgs['hy'] = $histYear; }
+    if ($histMonth > 0) { $histWhere .= ' AND MONTH(h.created_at) = :hm'; $histArgs['hm'] = $histMonth; }
+    if ($histDay > 0)   { $histWhere .= ' AND DAY(h.created_at) = :hd';   $histArgs['hd'] = $histDay; }
+}
 
 // Total pour la pagination
 $histCountStmt = $db->prepare("SELECT COUNT(*) c FROM dossier_historique h $histWhere");
@@ -232,7 +253,7 @@ require __DIR__ . '/includes/header.php';
               <?= $isAudio ? '&#127925;' : '&#128206;' ?> <?= e($a['nom_original']) ?>
               <span class="muted">(<?= round($a['taille'] / 1024) ?> Ko &middot; ajouté par <?= e($a['uploader']) ?> le <?= format_date(substr($a['created_at'],0,10)) ?>)</span>
               <?php if ($isAudio): ?>
-                <audio class="attachment-player" controls controlsList="nodownload" preload="metadata" src="<?= e(APP_URL) ?>/actions/attachment_download.php?id=<?= (int) $a['id'] ?>&inline=1">
+                <audio class="attachment-player" controls controlsList="nodownload" preload="none" src="<?= e(APP_URL) ?>/actions/attachment_download.php?id=<?= (int) $a['id'] ?>&inline=1">
                   Votre navigateur ne peut pas lire cet enregistrement.
                 </audio>
               <?php endif; ?>
@@ -280,10 +301,10 @@ require __DIR__ . '/includes/header.php';
       <?= csrf_field() ?>
       <input type="hidden" name="dossier_id" value="<?= (int) $dossier['id'] ?>">
       <div class="flex gap-8" style="align-items:center;flex-wrap:wrap;">
-        <input type="file" name="fichier" required accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.opus,.wma">
-        <button type="submit" class="btn btn-outline btn-sm">Ajouter un document ou un audio</button>
+        <input type="file" name="fichier[]" multiple required accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.opus,.wma">
+        <button type="submit" class="btn btn-outline btn-sm">Ajouter document(s) / audio(s)</button>
       </div>
-      <div class="help-text" style="margin-top:6px;">Formats acceptés : PDF, JPG, PNG, DOC, DOCX, MP3, WAV, OGG, M4A, AAC, FLAC, WEBM, OPUS, WMA — <?= (int) (max_import_size_bytes($db) / 1024 / 1024) ?> Mo maximum.</div>
+      <div class="help-text" style="margin-top:6px;">Plusieurs fichiers possibles — Formats acceptés : PDF, JPG, PNG, DOC, DOCX, MP3, WAV, OGG, M4A, AAC, FLAC, WEBM, OPUS, WMA — <?= (int) (max_import_size_bytes($db) / 1024 / 1024) ?> Mo maximum par fichier.</div>
     </form><?php endif; ?>
   </div>
 </div>
@@ -478,9 +499,9 @@ $smtpOk = function_exists('app_mail_configured') ? app_mail_configured() : false
   var pageUrl = window.location.href;
   var csrfToken = <?= json_encode(csrf_token()) ?>;
 
-  var style = document.createElement('style');
-  style.textContent = 'body { user-select: none !important; } *:not(input):not(textarea) { user-select: none !important; -webkit-user-select: none !important; }';
-  document.head.appendChild(style);
+  // La protection anti-copie (user-select:none, blocage copier, clic droit,
+  // sélection, glisser-déposer) a été supprimée : la copie est autorisée.
+  // Seule la protection impression/enregistrement/source/F12 est conservée.
 
   function reportSecurityEvent(type, description) {
     fetch('actions/security_alert.php', {
@@ -509,29 +530,6 @@ $smtpOk = function_exists('app_mail_configured') ? app_mail_configured() : false
       }
     }
     if (e.key === 'F12') { e.preventDefault(); reportSecurityEvent('dev_tools', 'F12 blocked'); }
-  });
-
-  document.addEventListener('contextmenu', function(e) {
-    e.preventDefault();
-    reportSecurityEvent('right_click', 'Right-click blocked');
-  });
-
-  document.addEventListener('dragstart', function(e) {
-    e.preventDefault();
-    reportSecurityEvent('drag_attempt', 'Drag start blocked');
-  });
-
-  document.addEventListener('selectstart', function(e) {
-    if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
-      e.preventDefault();
-    }
-  });
-
-  document.addEventListener('copy', function(e) {
-    if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
-      e.preventDefault();
-      reportSecurityEvent('copy_attempt', 'Copy blocked');
-    }
   });
 })();
 </script>

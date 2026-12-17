@@ -39,14 +39,32 @@ function chat_api_handle(PDO $db, string $action): void
     $me = current_user();
     $meId = (int) $me['id'];
     $meRole = (string) ($me['role'] ?? '');
-    chat_tables_ensure($db);
-    users_schema_ensure($db); // répare un éventuel ancien schéma de la table users
+    $now = time();
+    $schemaCheckedAt = (int) ($_SESSION['chat_schema_checked_at'] ?? 0);
+    if ($schemaCheckedAt < $now - 300) {
+        $chatSchemaReady = chat_tables_ensure($db);
+        $userSchemaReady = users_schema_ensure($db); // répare un éventuel ancien schéma de users
+        if ($chatSchemaReady && $userSchemaReady) {
+            $_SESSION['chat_schema_checked_at'] = $now;
+        }
+    }
+    if (($action === 'groups' || str_starts_with($action, 'group_'))
+        && (int) ($_SESSION['chat_group_schema_checked_at'] ?? 0) < $now - 300
+        && chat_group_tables_ensure($db)) {
+        $_SESSION['chat_group_schema_checked_at'] = $now;
+    }
     chat_touch_presence($db, $meId);
+    $meIsAdmin = is_admin();
+    // GET polling must not hold PHP's per-session lock while queries run.
+    // Keep POST sessions open because chat_can_send() updates the anti-spam state.
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' && session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
     chat_maybe_purge($db); // purge des messages > 2 ans (1 fois sur ~200 appels)
-    $previews = chat_unread_previews($db, $meId);
 
     switch ($action) {
         case 'status':
+            $previews = chat_unread_previews($db, $meId);
             $contacts = [];
             foreach (chat_get_contacts($db, $meId, $meRole) as $c) {
                 $contacts[] = [
@@ -61,7 +79,7 @@ function chat_api_handle(PDO $db, string $action): void
                 ];
             }
             $payload = ['ok' => true, 'me' => $meId, 'contacts' => $contacts];
-            if (is_admin()) {
+            if ($meIsAdmin) {
                 $payload['diag'] = chat_status_diag($db, $meId);
             }
             echo json_encode($payload);
@@ -81,10 +99,26 @@ function chat_api_handle(PDO $db, string $action): void
                 echo json_encode(['ok' => false, 'error' => 'Conversation non autorisée.']);
                 break;
             }
-            chat_mark_read($db, $meId, $peerId);
+            $messages = chat_fetch_messages($db, $meId, $peerId, $afterId);
+            $hasUnreadIncoming = $afterId === 0;
+            foreach ($messages as $message) {
+                if (!$message['mine'] && $message['unread']) {
+                    $hasUnreadIncoming = true;
+                    break;
+                }
+            }
+            if ($hasUnreadIncoming) {
+                chat_mark_read($db, $meId, $peerId);
+                foreach ($messages as &$message) {
+                    if (!$message['mine']) {
+                        $message['unread'] = false;
+                    }
+                }
+                unset($message);
+            }
             echo json_encode([
                 'ok' => true,
-                'messages' => chat_fetch_messages($db, $meId, $peerId, $afterId),
+                'messages' => $messages,
                 // Double coche bleue : jusqu'à quel ID mes messages ont été lus
                 'receipt' => chat_read_receipt($db, $meId, $peerId),
             ]);
@@ -113,7 +147,10 @@ function chat_api_handle(PDO $db, string $action): void
             // Sur certains hébergeurs, CREATE TABLE IF NOT EXISTS ne corrige pas
             // une table existante avec un mauvais schéma (ex: colonne id sans
             // AUTO_INCREMENT), ce qui fait échouer l'INSERT → lastInsertId() = 0.
-            chat_messages_schema_ensure($db);
+            if ((int) ($_SESSION['chat_message_schema_checked_at'] ?? 0) < $now - 300
+                && chat_messages_schema_ensure($db)) {
+                $_SESSION['chat_message_schema_checked_at'] = $now;
+            }
 
             $id = chat_send_message($db, $meId, $peerId, $text);
             if ($id === -1) {
@@ -163,11 +200,14 @@ function chat_api_handle(PDO $db, string $action): void
                 echo json_encode(['ok' => false, 'error' => 'Groupe non autorisé.']);
                 break;
             }
-            chat_group_mark_read($db, $gid, $meId);
+            $messages = chat_group_fetch_messages($db, $gid, $meId, $afterId);
+            if ($afterId === 0 || $messages) {
+                chat_group_mark_read($db, $gid, $meId);
+            }
             echo json_encode([
                 'ok'       => true,
                 'group'    => $g,
-                'messages' => chat_group_fetch_messages($db, $gid, $meId, $afterId),
+                'messages' => $messages,
             ]);
             break;
 

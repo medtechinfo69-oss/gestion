@@ -3,11 +3,20 @@ require_once __DIR__ . '/../includes/init.php';
 require_admin();
 csrf_require();
 users_schema_ensure($db); // garantit la colonne can_supervise
+vendeur_groupes_schema_ensure($db);
 $nomComplet = clean_str($_POST['nom_complet'] ?? '');
 $username   = clean_str($_POST['username'] ?? '');
 $email      = clean_email_input($_POST['email'] ?? '');
 $password   = (string) ($_POST['password'] ?? '');
 $isActive   = isset($_POST['is_active']) ? (int) (bool) $_POST['is_active'] : 1;
+$groupeId   = filter_var($_POST['groupe_id'] ?? '', FILTER_VALIDATE_INT) ?: null;
+if ($groupeId !== null) {
+    $gChk = $db->prepare('SELECT id FROM vendeur_groupes WHERE id = :gid');
+    $gChk->execute(['gid' => $groupeId]);
+    if (!$gChk->fetch()) {
+        $groupeId = null;
+    }
+}
 // TOUS les vendeurs sont désormais connectables (l'option « Contact seul » a été
 // supprimée). Le drapeau can_supervise vaut donc toujours 1, quel que soit le POST.
 $canSupervise = 1;
@@ -55,8 +64,8 @@ try {
     $hash = password_hash($password, PASSWORD_DEFAULT);
 
     $stmt = $db->prepare(
-        'INSERT INTO users (username, password_hash, role, nom_complet, email, is_active, can_supervise, must_change_password, last_password_change)
-         VALUES (:u, :p, \'vendeur\', :n, :e, :a, :cs, :mcp, NOW())'
+        'INSERT INTO users (username, password_hash, role, nom_complet, email, is_active, can_supervise, groupe_id, must_change_password, last_password_change)
+         VALUES (:u, :p, \'vendeur\', :n, :e, :a, :cs, :gid, :mcp, NOW())'
     );
     $stmt->execute([
         'u'   => $username,
@@ -65,6 +74,7 @@ try {
         'e'   => $email !== '' ? $email : null,
         'a'   => $isActive,
         'cs'  => $canSupervise,
+        'gid' => $groupeId,
         'mcp' => 1,
     ]);
 } catch (PDOException $e) {

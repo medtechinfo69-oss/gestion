@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../includes/init.php';
 require_admin();
 csrf_require();
+vendeur_groupes_schema_ensure($db);
 
 $id = filter_var($_POST['id'] ?? '', FILTER_VALIDATE_INT);
 $nomComplet = clean_str($_POST['nom_complet'] ?? '');
@@ -9,6 +10,14 @@ $username   = clean_str($_POST['username'] ?? '');
 $email      = clean_email_input($_POST['email'] ?? '');
 $password   = (string) ($_POST['password'] ?? '');
 $isActive   = isset($_POST['is_active']) ? (int) (bool) $_POST['is_active'] : 1;
+$groupeId   = filter_var($_POST['groupe_id'] ?? '', FILTER_VALIDATE_INT) ?: null;
+if ($groupeId !== null) {
+    $gChk = $db->prepare('SELECT id FROM vendeur_groupes WHERE id = :gid');
+    $gChk->execute(['gid' => $groupeId]);
+    if (!$gChk->fetch()) {
+        $groupeId = null;
+    }
+}
 // Tous les vendeurs sont connectables : le drapeau can_supervise reste à 1.
 $canSupervise = 1;
 
@@ -61,9 +70,10 @@ try {
         'e'    => $email !== '' ? $email : null,
         'a'    => $isActive,
         'cs'   => $canSupervise,
+        'gid'  => $groupeId,
         'id'   => $id,
     ];
-    $sql = 'UPDATE users SET nom_complet = :nom, username = :u, email = :e, is_active = :a, can_supervise = :cs';
+    $sql = 'UPDATE users SET nom_complet = :nom, username = :u, email = :e, is_active = :a, can_supervise = :cs, groupe_id = :gid';
     if ($password !== '') {
         $sql .= ', password_hash = :p, must_change_password = 1, last_password_change = NOW()';
         $params['p'] = password_hash($password, PASSWORD_DEFAULT);

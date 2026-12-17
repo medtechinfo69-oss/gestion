@@ -198,10 +198,7 @@ $data = $result['data'];
 // une base existante / hébergée (avant import de install.sql ou exécution de
 // repair_schema.php). On l'ajoute à la volée pour ne jamais planter le save.
 try {
-    $hasDlCol = false;
-    foreach ($db->query('SHOW COLUMNS FROM `dossiers`')->fetchAll(PDO::FETCH_ASSOC) as $colRow) {
-        if (($colRow['Field'] ?? '') === 'dl_resiliation') { $hasDlCol = true; break; }
-    }
+    $hasDlCol = (bool) $db->query("SHOW COLUMNS FROM `dossiers` LIKE 'dl_resiliation'")->fetch(PDO::FETCH_ASSOC);
     if (!$hasDlCol) {
         $db->exec('ALTER TABLE `dossiers` ADD COLUMN `dl_resiliation` DATE NULL');
         $hasDlCol = true;

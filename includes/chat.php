@@ -223,6 +223,11 @@ function users_schema_ensure(PDO $db): bool
             $db->exec("ALTER TABLE users ADD COLUMN can_supervise TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active");
         }
 
+        // 1c) Groupes de vendeurs + colonne groupe_id
+        if (function_exists('vendeur_groupes_schema_ensure')) {
+            vendeur_groupes_schema_ensure($db);
+        }
+
         // 2) Rôles manquants dans l'ENUM de `role` -> on l'élargit.
         //    Rôles attendus : admin, superviseur, vendeur, rh.
         //    L'ordre de la liste est celui utilisé par install.sql.
@@ -383,12 +388,18 @@ function chat_retry(PDO $db, callable $action)
 /** Met à jour le ping de présence de l'utilisateur courant. */
 function chat_touch_presence(PDO $db, int $userId): void
 {
+    $sessionKey = 'chat_presence_touch_' . $userId;
+    $now = microtime(true);
+    if (isset($_SESSION[$sessionKey]) && ($now - (float) $_SESSION[$sessionKey]) < 15) {
+        return;
+    }
     try {
         $stmt = $db->prepare(
             'INSERT INTO chat_presence (user_id, last_seen_at) VALUES (:u, NOW())
              ON DUPLICATE KEY UPDATE last_seen_at = NOW()'
         );
         $stmt->execute(['u' => $userId]);
+        $_SESSION[$sessionKey] = $now;
     } catch (Throwable $e) {
         // table absente : on tente de la créer puis on réessaie une fois
         if (chat_tables_ensure($db)) {
@@ -398,6 +409,7 @@ function chat_touch_presence(PDO $db, int $userId): void
                      ON DUPLICATE KEY UPDATE last_seen_at = NOW()'
                 );
                 $stmt->execute(['u' => $userId]);
+                $_SESSION[$sessionKey] = $now;
             } catch (Throwable $e2) {
                 error_log('chat_touch_presence: ' . $e2->getMessage());
             }

@@ -1919,3 +1919,50 @@ function clear_app_cache(?PDO $db = null): array
 
     return $result;
 }
+
+/**
+ * Garantit l'existence de la table `vendeur_groupes` et de la colonne
+ * `users.groupe_id` (sans erreur si déjà présentes).
+ */
+function vendeur_groupes_schema_ensure(PDO $db): bool
+{
+    static $done = false;
+    if ($done) {
+        return true;
+    }
+    $done = true;
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS vendeur_groupes (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            nom VARCHAR(120) NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_vendeur_groupes_nom (nom)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+        $cols = $db->query('SHOW COLUMNS FROM users')->fetchAll(PDO::FETCH_ASSOC);
+        $names = array_column($cols, 'Field');
+        if (!in_array('groupe_id', $names, true)) {
+            $db->exec("ALTER TABLE users ADD COLUMN groupe_id INT UNSIGNED NULL DEFAULT NULL AFTER can_supervise, ADD INDEX idx_users_groupe (groupe_id)");
+        }
+        return true;
+    } catch (Throwable $e) {
+        error_log('vendeur_groupes_schema_ensure error: ' . $e->getMessage());
+        return false;
+    }
+}
+
+/**
+ * Retourne la liste des groupes de vendeurs ordonnée par nom.
+ *
+ * @return list<array{id:int,nom:string,created_at:string}>
+ */
+function vendeur_groupes_all(PDO $db): array
+{
+    vendeur_groupes_schema_ensure($db);
+    try {
+        return $db->query('SELECT id, nom, created_at FROM vendeur_groupes ORDER BY nom')->fetchAll();
+    } catch (Throwable $e) {
+        return [];
+    }
+}

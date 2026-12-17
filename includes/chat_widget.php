@@ -614,18 +614,21 @@ try {
       readUntil = 0, lastMineId = 0, lastDiag = null, apiFail = false,
       listMode = 'contacts', // onglet actif de la liste : contacts ou groupes
       sending = false, // anti-doublon : un seul envoi à la fois
+      messagePollInFlight = false,
       groupId = 0; // conversation de groupe ouverte (0 = aucune)
 
     /* ============ SYNCHRO RAPIDE (style Messenger) ============
-      Rythme adaptatif : 2 s en conversation ouverte, 5 s sur le reste
-      quand l'onglet est ACTIF ; ralenti automatiquement (20 s) quand
-      l'onglet est caché pour ne pas charger inutilement le serveur.
+      Les messages d'une conversation active sont sondés séparément du statut,
+      sans requêtes concurrentes. Le statut est ralenti dans la conversation
+      et en arrière-plan pour limiter les lectures inutiles de la base.
       Complété par : diffusion instantanée locale (BroadcastChannel),
       burst de 3 rafraîchissements après chaque envoi, et synchronisation
       immédiate sur retour sur l'onglet / focus / reprise réseau. */
-    var FAST_CONV_MS = 2000,   // conversation ouverte, onglet actif
-        FAST_IDLE_MS = 5000,   // pas de conversation ouverte, onglet actif
+    var FAST_CONV_MS = 5000,   // le poll des messages gère la conversation ouverte
+        FAST_IDLE_MS = 1200,   // notifications rapides quand aucune conversation n'est ouverte
         SLOW_HIDDEN_MS = 20000, // onglet en arrière-plan
+        MESSAGE_POLL_MS = 750,
+        MESSAGE_HIDDEN_POLL_MS = 15000,
         burstLeft = 0;
 
     /** Intervalle courant selon l'état (conversation / visibilité). */
@@ -640,6 +643,15 @@ try {
       statusTimer = setInterval(refreshStatus, currentDelay());
     }
 
+    function scheduleMessagePoll() {
+      clearTimeout(msgTimer);
+      if (!convOpen()) return;
+      msgTimer = setTimeout(function () {
+        if (groupId > 0) pollGroupMessages();
+        else if (peer > 0) pollMessages();
+      }, document.hidden ? MESSAGE_HIDDEN_POLL_MS : MESSAGE_POLL_MS);
+    }
+
     function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
 
     /* ============ NOTIFICATIONS (LOCAL, sans service externe) ============
@@ -648,7 +660,15 @@ try {
        API. Anti-doublon : on ne signale que les AUGMENTATIONS de non-lus. */
     var baseTitle = document.title;
     var notifState = {}; // id contact -> unread déjà signalé
+    var groupNotifState = {};
     var chatNotifAC = null;
+    var lastChatSoundAt = 0;
+    Object.keys(contacts).forEach(function (id) {
+      notifState[id] = contacts[id].unread || 0;
+    });
+    Object.keys(groups).forEach(function (id) {
+      groupNotifState[id] = groups[id].unread || 0;
+    });
 
     function muted() {
       try { return localStorage.getItem('chatMuted') === '1'; } catch (e) { return false; }
@@ -667,23 +687,47 @@ try {
     /** Bip de notification : deux notes courtes, générées localement. */
     function playSound() {
       if (muted()) return;
+      var now = Date.now();
+      if (now - lastChatSoundAt < 700) return;
+      lastChatSoundAt = now;
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        chatNotifAC = chatNotifAC || new AC();
+        var play = function () {
+          if (muted() || !chatNotifAC || chatNotifAC.state !== 'running') return;
+          var t = chatNotifAC.currentTime;
+          [[880, 0], [1174.7, .15]].forEach(function (n) {
+            var o = chatNotifAC.createOscillator(), g = chatNotifAC.createGain();
+            o.type = 'sine'; o.frequency.value = n[0];
+            g.gain.setValueAtTime(0.0001, t + n[1]);
+            g.gain.exponentialRampToValueAtTime(.18, t + n[1] + .02);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + .18);
+            o.connect(g); g.connect(chatNotifAC.destination);
+            o.start(t + n[1]); o.stop(t + n[1] + .2);
+          });
+        };
+        if (chatNotifAC.state === 'suspended') {
+          chatNotifAC.resume().then(play).catch(function () {});
+        } else {
+          play();
+        }
+      } catch (e) { /* audio indisponible : silencieux */ }
+    }
+
+    /** Déverrouille l'audio pendant un geste utilisateur (politique navigateur). */
+    function unlockChatAudio() {
+      document.removeEventListener('click', unlockChatAudio);
+      document.removeEventListener('keydown', unlockChatAudio);
       try {
         var AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         chatNotifAC = chatNotifAC || new AC();
         if (chatNotifAC.state === 'suspended') chatNotifAC.resume();
-        var t = chatNotifAC.currentTime;
-        [[880, 0], [1174.7, .15]].forEach(function (n) {
-          var o = chatNotifAC.createOscillator(), g = chatNotifAC.createGain();
-          o.type = 'sine'; o.frequency.value = n[0];
-          g.gain.setValueAtTime(0.0001, t + n[1]);
-          g.gain.exponentialRampToValueAtTime(.18, t + n[1] + .02);
-          g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + .18);
-          o.connect(g); g.connect(chatNotifAC.destination);
-          o.start(t + n[1]); o.stop(t + n[1] + .2);
-        });
       } catch (e) { /* audio indisponible : silencieux */ }
     }
+    document.addEventListener('click', unlockChatAudio);
+    document.addEventListener('keydown', unlockChatAudio);
 
     /** Titre de l'onglet : (n) Nouveau(x) message(s) — titre d'origine. */
     function updateTitle(n) {
@@ -736,9 +780,14 @@ try {
       var total = 0, fresh = null;
       newContacts.forEach(function (c) {
         total += c.unread;
-        var before = notifState[c.id] || 0;
-        if (c.unread > before) { fresh = c; }
-        notifState[c.id] = c.unread;
+        var before = notifState[c.id];
+        if (typeof before === 'undefined') {
+          // Premier état connu : ne pas sonner pour les messages déjà accumulés.
+          notifState[c.id] = c.unread;
+        } else {
+          if (c.unread > before && (c.id !== peer || document.hidden)) { fresh = c; }
+          notifState[c.id] = c.unread;
+        }
       });
       updateTitle(total);
       if (!fresh) return;
@@ -751,6 +800,17 @@ try {
       }
       showToast(fresh.name, fresh.preview || '', fresh.id);
       desktopNotify(fresh.name, fresh.preview || '');
+    }
+
+    function notifyNewGroupMessages(newGroups) {
+      var hasNew = false;
+      newGroups.forEach(function (g) {
+        var before = groupNotifState[g.id];
+        if (typeof before !== 'undefined' && g.unread > before
+          && (g.id !== groupId || document.hidden)) hasNew = true;
+        groupNotifState[g.id] = g.unread;
+      });
+      if (hasNew) playSound();
     }
 
     // Coche simple (envoyé) / double coche bleue (vu) — style Messenger.
@@ -801,8 +861,12 @@ try {
         });
     }
 
+    var statusInFlight = false;
     function refreshStatus() {
+      if (statusInFlight) return;
+      statusInFlight = true;
       hybridGet(apiGet('chat_api=status'), function (d) {
+        statusInFlight = false;
         apiFail = false;
         if (!d.ok) return;
         lastDiag = d.diag || null;
@@ -821,6 +885,7 @@ try {
         // Groupes : liste mise à jour dans le même cycle (badge global intégré).
         hybridGet(apiGet('chat_api=groups'), function (dg) {
           if (!dg.ok) return;
+          notifyNewGroupMessages(dg.groups);
           groups = {};
           var gUnread = 0;
           dg.groups.forEach(function (g) { groups[g.id] = g; gUnread += g.unread; });
@@ -835,6 +900,7 @@ try {
           setTimeout(refreshStatus, 700);
         }
       }, function () {
+        statusInFlight = false;
         apiFail = true; lastDiag = null;
         presence.classList.remove('online');
         // Le bouclier de l'hébergeur renvoie parfois une page HTML à la
@@ -970,8 +1036,8 @@ try {
         d.messages.forEach(appendGroupMsg);
         msgsEl.scrollTop = msgsEl.scrollHeight;
       });
-      clearInterval(msgTimer);
-      msgTimer = setInterval(pollGroupMessages, 2000);
+      clearTimeout(msgTimer);
+      scheduleMessagePoll();
       rescheduleStatus();
       input.focus();
     }
@@ -992,19 +1058,27 @@ try {
     }
 
     function pollGroupMessages() {
-      if (!groupId) return;
-      hybridGet(apiGet('chat_api=group_messages&group=' + groupId + '&after=' + lastId), function (d) {
-        if (!d.ok) return;
+      if (!groupId || messagePollInFlight) return;
+      var requestedGroup = groupId;
+      messagePollInFlight = true;
+      hybridGet(apiGet('chat_api=group_messages&group=' + requestedGroup + '&after=' + lastId), function (d) {
+        messagePollInFlight = false;
+        if (groupId !== requestedGroup || peer > 0) { scheduleMessagePoll(); return; }
+        if (!d.ok) { scheduleMessagePoll(); return; }
         if (d.messages.length) {
           var hadNew = d.messages.some(function (m) { return !m.mine; });
           d.messages.forEach(appendGroupMsg);
-          if (hadNew && !muted()) playSound();
+          if (hadNew) playSound();
         }
+        scheduleMessagePoll();
+      }, function () {
+        messagePollInFlight = false;
+        scheduleMessagePoll();
       });
     }
 
     function closeConv() {
-      peer = 0; groupId = 0; clearInterval(msgTimer);
+      peer = 0; groupId = 0; clearTimeout(msgTimer);
       convEl.classList.remove('open');
       listElContacts.style.display = listMode === 'contacts' ? '' : 'none';
       listElGroups.style.display = listMode === 'groups' ? '' : 'none';
@@ -1043,8 +1117,8 @@ try {
         markSeen();
         msgsEl.scrollTop = msgsEl.scrollHeight;
       });
-      clearInterval(msgTimer);
-      msgTimer = setInterval(pollMessages, 2000); // quasi temps réel (onglet actif)
+      clearTimeout(msgTimer);
+      scheduleMessagePoll();
       rescheduleStatus(); // conversation ouverte = statut aussi accéléré
       input.focus();
     }
@@ -1130,21 +1204,25 @@ try {
     // puis le poll le remplace par la version du serveur (id + date réelle).
     // Si le serveur n'a toujours pas confirmé après 12 s, la bulle passe en
     // « non envoyé — réessayez » au lieu de rester bloquée sur « envoi... ».
+    function confirmOptimistic(el, serverId) {
+      if (!el || !el.parentNode || !serverId) return;
+      el.dataset.id = String(serverId);
+      el.classList.remove('pending', 'failed');
+      var tick = el.querySelector('.ticks');
+      if (tick) tick.title = 'Envoyé';
+      var time = el.querySelector('.t');
+      if (time) time.textContent = 'envoyé';
+    }
+
     function appendOptimistic(text, serverId) {
-      appendRow('<div class="chat-msg mine pending" data-id="' + (serverId || '') + '">' + esc(text) +
-        '<span class="ticks" title="Envoi...">' + TICK_ONE + '</span>' +
-        '<span class="t">envoi...</span></div>');
-      var el = msgsEl.querySelector('.chat-msg.mine.pending[data-id="' + (serverId || '') + '"]');
-      if (serverId && el) {
-        // Le serveur a confirmé l'enregistrement (send = ok + id) : la bulle
-        // garde son data-id pour que le sondage suivant REMPLACE cette bulle
-        // au lieu d'en ajouter une seconde (message en double).
-        el.classList.remove('pending');
-        var tick = el.querySelector('.ticks');
-        if (tick) tick.title = 'Envoyé';
-        var tEl = el.querySelector('.t');
-        if (tEl) tEl.textContent = 'envoyé';
-      }
+      var el = document.createElement('div');
+      el.className = 'chat-msg mine pending';
+      el.dataset.id = serverId ? String(serverId) : '';
+      el.innerHTML = esc(text) + '<span class="ticks" title="Envoi...">' + TICK_ONE +
+        '</span><span class="t">envoi...</span>';
+      msgsEl.appendChild(el);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+      if (serverId) confirmOptimistic(el, serverId);
       setTimeout(function () {
         if (el && el.parentNode && el.classList.contains('pending')) {
           el.classList.add('failed');
@@ -1154,14 +1232,27 @@ try {
           if (tk) tk.title = 'Non envoyé';
         }
       }, 12000);
+      return el;
     }
 
     function pollMessages() {
-      if (!peer) return;
-      hybridGet(apiGet('chat_api=messages&peer=' + peer + '&after=' + lastId), function (d) {
-        if (!d.ok) return;
+      if (!peer || messagePollInFlight) return;
+      var requestedPeer = peer;
+      messagePollInFlight = true;
+      hybridGet(apiGet('chat_api=messages&peer=' + requestedPeer + '&after=' + lastId), function (d) {
+        messagePollInFlight = false;
+        if (peer !== requestedPeer || groupId > 0) { scheduleMessagePoll(); return; }
+        if (!d.ok) { scheduleMessagePoll(); return; }
         applyReceipt(d.receipt);
-        if (d.messages.length) d.messages.forEach(appendMsg);
+        if (d.messages.length) {
+          var hadNew = d.messages.some(function (m) { return !m.mine; });
+          d.messages.forEach(appendMsg);
+          if (hadNew) playSound();
+        }
+        scheduleMessagePoll();
+      }, function () {
+        messagePollInFlight = false;
+        scheduleMessagePoll();
       });
     }
 
@@ -1171,13 +1262,13 @@ try {
     document.getElementById('chatBack').addEventListener('click', closeConv);
     document.getElementById('chatClose').addEventListener('click', function () {
       panel.classList.remove('open');
-      clearInterval(msgTimer); peer = 0; groupId = 0;
+      clearTimeout(msgTimer); peer = 0; groupId = 0;
     });
 
     btn.addEventListener('click', function () {
       var open = panel.classList.toggle('open');
       if (open) { refreshStatus(); if (!convOpen()) { renderList(); renderGroupList(); } else { closeConv(); } }
-      else { clearInterval(msgTimer); peer = 0; groupId = 0; }
+      else { clearTimeout(msgTimer); peer = 0; groupId = 0; }
     });
 
     /**
@@ -1287,47 +1378,53 @@ try {
         // Envoi dans un GROUPE : même bulle optimiste, pas de coche "vu"
         // (le groupe se lit via le badge de non-lus par membre).
         var gid = groupId;
+        var groupOptimistic = appendOptimistic(text, 0);
         hybridGroupSend(gid, text, function (serverId) {
           sending = false;
           sendBtn.disabled = false;
-          appendOptimistic(text, serverId);
-          pollGroupMessages();
+          confirmOptimistic(groupOptimistic, serverId);
+          if (groupId === gid) pollGroupMessages();
           burstLeft = 3;
           refreshStatus();
         }, function (err) {
           sending = false;
           sendBtn.disabled = false;
+          if (groupOptimistic && groupOptimistic.parentNode) groupOptimistic.remove();
           if (!input.value) input.value = text; // rend le texte pour réessayer
           alert(err);
         });
         return;
       }
-      hybridSend(peer, text, function (serverId) {
+      var recipientId = peer;
+      var directOptimistic = appendOptimistic(text, 0);
+      hybridSend(recipientId, text, function (serverId) {
         sending = false;
         sendBtn.disabled = false;
-        // Affichage instantané (1 coche). Si le serveur a répondu ok + id,
-        // la bulle est confirmée immédiatement (jamais « non envoyé ») ;
-        // le sondage la remplace ensuite par le rendu serveur (horodatage).
-        appendOptimistic(text, serverId);
-        pollMessages();
+        confirmOptimistic(directOptimistic, serverId);
+        if (peer === recipientId) pollMessages();
         // Burst : 3 rafraîchissements rapprochés (~0,7 s d'écart) pour
         // que le destinataire voie la bulle « vu » et le badge à jour
         // quasi instantanément, comme sur un vrai messenger.
         burstLeft = 3;
         refreshStatus();
-        broadcastSync({ t: 'sent', peer: peer });
-        if (contacts[peer]) { contacts[peer].unread = 0; notifState[peer] = 0; updateUnreadInList(); updateTitle(totalUnread()); }
+        broadcastSync({ t: 'sent', peer: recipientId });
+        if (contacts[recipientId]) {
+          contacts[recipientId].unread = 0;
+          notifState[recipientId] = 0;
+          updateUnreadInList();
+          updateTitle(totalUnread());
+        }
       }, function (err) {
         sending = false;
         sendBtn.disabled = false;
+        if (directOptimistic && directOptimistic.parentNode) directOptimistic.remove();
         if (!input.value) input.value = text; // rend le texte pour réessayer
         alert(err);
       });
     });
 
-    // Liste affichée IMMÉDIATEMENT (contacts rendus par PHP), puis
-    // rafraîchissement adaptatif : 2 s en conversation, 5 s sinon
-    // (onglet actif), 20 s onglet caché. Style messenger.
+    // Liste affichée IMMÉDIATEMENT (contacts rendus par PHP), puis statut
+    // rafraîchi rapidement au repos et moins souvent pendant le chat / caché.
     renderList();
     renderGroupList();
     refreshStatus();
@@ -1342,7 +1439,8 @@ try {
     if (bc) {
       bc.onmessage = function () {
         refreshStatus();
-        if (convOpen()) pollMessages();
+        if (groupId > 0) pollGroupMessages();
+        else if (peer > 0) pollMessages();
       };
     }
 
@@ -1352,7 +1450,8 @@ try {
        rythme adaptatif selon l'état courant. */
     function instantSync() {
       refreshStatus();
-      if (convOpen()) pollMessages();
+      if (groupId > 0) pollGroupMessages();
+      else if (peer > 0) pollMessages();
       rescheduleStatus();
     }
     document.addEventListener('visibilitychange', function () {

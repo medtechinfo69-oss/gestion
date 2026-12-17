@@ -197,7 +197,7 @@ function should_skip(string $relative, bool $withUploads, bool $withReadme): boo
     // Dossiers techniques et fichiers de travail : jamais deployes.
     // '.kilo' contient les worktrees d'agents (une COPIE COMPLETE du projet) :
     // sans cette exclusion, chaque deploiement televerse le code deux fois.
-    foreach (['.git', '.vscode', '.kilo', 'node_modules'] as $skip) {
+    foreach (['.git', '.vscode', '.kilo', 'backup', 'node_modules'] as $skip) {
         if ($rel === $skip || str_starts_with($rel, $skip . '/')) {
             return true;
         }

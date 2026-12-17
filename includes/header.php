@@ -236,6 +236,14 @@ $user = current_user();
                 <path d="M5.5 10.2a2.7 2.7 0 0 0 0 5.4" />
               </svg></span> Vendeurs
           </a>
+          <a href="<?= e(APP_URL) ?>/groupes.php" class="nav-item <?= $activePage === 'groupes' ? 'active' : '' ?>">
+            <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24">
+                <rect x="3.5" y="4.5" width="7" height="7" rx="1.5" />
+                <rect x="13.5" y="4.5" width="7" height="7" rx="1.5" />
+                <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+                <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+              </svg></span> Groupes
+          </a>
           
           <a href="<?= e(APP_URL) ?>/superviseurs.php"
             class="nav-item <?= $activePage === 'superviseurs' ? 'active' : '' ?>">

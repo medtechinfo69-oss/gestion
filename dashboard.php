@@ -21,6 +21,7 @@ $currentYear = (int) date('Y');
 // dans les dossiers (colonne date_vente). Utilise ses propres paramètres
 // GET (perf_*) pour ne pas affecter les autres cartes du tableau de bord.
 // ---------------------------------------------------------------------
+$perfGroupeFilter = (int) (filter_var($_GET['perf_groupe'] ?? '', FILTER_VALIDATE_INT) ?: 0);
 $perfVendeurFilter = (int) (filter_var($_GET['perf_vendeur'] ?? '', FILTER_VALIDATE_INT) ?: 0);
 // Filtres « Performance vendeur par contrat » : par défaut, aucun jour
 // n'est filtré (« Tous »). L'utilisateur peut sélectionner un jour précis.
@@ -40,6 +41,7 @@ $perfHasDateFilter = $perfJourRaw !== '' || $perfMoisRaw !== '' || $perfAnneeRaw
 // Filtres « Performance vendeur par chiffre d'affaires » : par défaut,
 // aucun jour n'est filtré (« Tous »).
 $caJourRaw = array_key_exists('ca_jour', $_GET) ? trim((string) $_GET['ca_jour']) : '';
+$caGroupeFilter = (int) (filter_var($_GET['ca_groupe'] ?? '', FILTER_VALIDATE_INT) ?: 0);
 $caVendeurFilter = (int) (filter_var($_GET['ca_vendeur'] ?? '', FILTER_VALIDATE_INT) ?: 0);
 $caMoisRaw = array_key_exists('ca_mois', $_GET) ? trim((string) $_GET['ca_mois']) : (string) date('n');
 $caAnneeRaw = array_key_exists('ca_annee', $_GET) ? trim((string) $_GET['ca_annee']) : (string) $currentYear;
@@ -53,7 +55,9 @@ $caAnneeFilter = ($caAnneeFilter !== false && $caAnneeFilter >= 1900 && $caAnnee
 // Session au rôle « vendeur » : le filtre « Vendeur » est sans objet et les
 // tableaux de performance ne contiennent que la propre ligne du vendeur.
 if ($isVendeurSession) {
+    $perfGroupeFilter = 0;
     $perfVendeurFilter = 0;
+    $caGroupeFilter = 0;
     $caVendeurFilter = 0;
 }
 
@@ -122,8 +126,11 @@ if (!in_array($currentYear, $availableAnnees, true)) {
 sort($availableAnnees);
 
 $vendeurs = [];
+$groupes = [];
 if ($canAccessAll) {
-  $vendeurs = $db->query("SELECT id, nom_complet FROM users WHERE role = 'vendeur' ORDER BY nom_complet")->fetchAll();
+  vendeur_groupes_schema_ensure($db);
+  $groupes = vendeur_groupes_all($db);
+  $vendeurs = $db->query("SELECT id, nom_complet, groupe_id FROM users WHERE role = 'vendeur' ORDER BY nom_complet")->fetchAll();
   if ($vendeurFilter) {
     $vendeurFound = false;
     foreach ($vendeurs as $v) {
@@ -229,6 +236,10 @@ $parVendeurCa = [];
   if ($perfVendeurFilter > 0) {
     $performanceParams['performance_vendeur'] = $perfVendeurFilter;
   }
+  if ($perfGroupeFilter > 0) {
+    $performanceVendeurWhere .= ' AND u.groupe_id = :performance_groupe';
+    $performanceParams['performance_groupe'] = $perfGroupeFilter;
+  }
   if ($isVendeurSession) {
     $performanceVendeurWhere .= ' AND u.id = :performance_self';
     $performanceParams['performance_self'] = (int) $user['id'];
@@ -268,6 +279,10 @@ $parVendeurCa = [];
     $caVendeurWhere = $caVendeurFilter > 0 ? ' AND u.id = :ca_fvendeur' : '';
     if ($caVendeurFilter > 0) {
         $caParams['ca_fvendeur'] = $caVendeurFilter;
+    }
+    if ($caGroupeFilter > 0) {
+        $caVendeurWhere .= ' AND u.groupe_id = :ca_fgroupe';
+        $caParams['ca_fgroupe'] = $caGroupeFilter;
     }
     if ($isVendeurSession) {
         $caVendeurWhere .= ' AND u.id = :ca_self';
@@ -480,21 +495,29 @@ require __DIR__ . '/includes/header.php';
   </div>
 </section>
 
-<?php if ($parVendeurCa): ?>
+<?php if ($parVendeurCa || $caGroupeFilter > 0 || $caVendeurFilter > 0): ?>
 <div class="card" id="performance-ca-card">
   <div class="card-header">
     <div>
       <h2>Performance vendeur par chiffre d'affaire</h2>
-      <div class="muted" id="performance-ca-subtitle" style="font-size:0.8rem;margin-top:4px;">CA réparti par état de dossier — <?= (int) $caAnneeFilter ?><?= $caMoisFilter !== null ? ' · ' . e($monthLabels[$caMoisFilter] ?? '') : '' ?><?= $caJourFilter !== null ? ' · jour ' . sprintf('%02d', $caJourFilter) : '' ?></div>
     </div>
     <form method="get" class="dashboard-filters" id="performance-ca-form" data-performance-ca-form action="#performance-ca-card">
       <?php if ($canAccessAll && !$isVendeurSession): ?>
+      <div class="dashboard-filter-field">
+        <label for="ca_groupe" class="muted">Groupe</label>
+        <select id="ca_groupe" name="ca_groupe" data-groupe-filter-for="ca_vendeur">
+          <option value="0">Tous</option>
+          <?php foreach ($groupes as $g): ?>
+            <option value="<?= (int) $g['id'] ?>" <?= $caGroupeFilter === (int) $g['id'] ? 'selected' : '' ?>><?= e($g['nom']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
       <div class="dashboard-filter-field">
         <label for="ca_vendeur" class="muted">Vendeur</label>
         <select id="ca_vendeur" name="ca_vendeur">
           <option value="0">Tous</option>
           <?php foreach ($vendeurs as $v): ?>
-            <option value="<?= (int) $v['id'] ?>" <?= $caVendeurFilter === (int) $v['id'] ? 'selected' : '' ?>><?= e($v['nom_complet']) ?></option>
+            <option value="<?= (int) $v['id'] ?>" data-groupe-id="<?= (int) ($v['groupe_id'] ?? 0) ?>" <?= $caVendeurFilter === (int) $v['id'] ? 'selected' : '' ?>><?= e($v['nom_complet']) ?></option>
           <?php endforeach; ?>
         </select>
       </div>
@@ -559,7 +582,7 @@ require __DIR__ . '/includes/header.php';
       </div>
       <?php endif; ?>
 
-<?php if ($parVendeur): ?>
+<?php if ($parVendeur || $perfGroupeFilter > 0 || $perfVendeurFilter > 0): ?>
 <div class="card" id="performance-vendeurs-card">
   <div class="card-header">
     <h2>Performance vendeur par contrat</h2>
@@ -572,11 +595,20 @@ require __DIR__ . '/includes/header.php';
       <?php endif; ?>
       <?php if ($canAccessAll && !$isVendeurSession): ?>
       <div class="dashboard-filter-field">
+        <label for="perf_groupe" class="muted">Groupe</label>
+        <select id="perf_groupe" name="perf_groupe" data-groupe-filter-for="perf_vendeur">
+          <option value="0">Tous</option>
+          <?php foreach ($groupes as $g): ?>
+            <option value="<?= (int) $g['id'] ?>" <?= $perfGroupeFilter === (int) $g['id'] ? 'selected' : '' ?>><?= e($g['nom']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="dashboard-filter-field">
         <label for="perf_vendeur" class="muted">Vendeur</label>
         <select id="perf_vendeur" name="perf_vendeur">
           <option value="0">Tous</option>
           <?php foreach ($vendeurs as $v): ?>
-            <option value="<?= (int) $v['id'] ?>" <?= $perfVendeurFilter === (int) $v['id'] ? 'selected' : '' ?>><?= e($v['nom_complet']) ?></option>
+            <option value="<?= (int) $v['id'] ?>" data-groupe-id="<?= (int) ($v['groupe_id'] ?? 0) ?>" <?= $perfVendeurFilter === (int) $v['id'] ? 'selected' : '' ?>><?= e($v['nom_complet']) ?></option>
           <?php endforeach; ?>
         </select>
       </div>
@@ -609,7 +641,7 @@ require __DIR__ . '/includes/header.php';
       </div>
       <div class="dashboard-filter-actions">
         <button type="submit" class="btn btn-primary btn-sm" data-performance-submit>Actualiser</button>
-        <?php if ($perfVendeurFilter || $perfHasDateFilter): ?>
+        <?php if ($perfVendeurFilter || $perfGroupeFilter || $perfHasDateFilter): ?>
         <a href="<?= e(APP_URL) ?>/dashboard.php#performance-vendeurs-card" class="btn btn-outline btn-sm btn-reset" title="Réinitialiser les filtres" aria-label="Réinitialiser les filtres"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></a>
         <?php endif; ?>
         <span class="muted" data-performance-status role="status" aria-live="polite" style="font-size:0.8rem;"></span>
